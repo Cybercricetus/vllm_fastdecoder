@@ -29,3 +29,6 @@ results/*
 .idea/
 *.swp
 .DS_Store
+
+# local copies of papers
+*.pdf
