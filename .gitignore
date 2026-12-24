@@ -32,3 +32,9 @@ results/*
 
 # local copies of papers
 *.pdf
+
+# AWS: local overrides
+infra/aws/config.env
+
+# superpowers plan workspaces
+.superpowers/
