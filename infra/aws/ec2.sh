@@ -58,33 +58,48 @@ ensure_key() {
 }
 
 # Security group allowing SSH from this machine's current public IP only.
+# Bash (3.2 on macOS) does not apply `set -e` inside $(...), and callers run
+# this in one, so every AWS call checks its own status.
 ensure_sg() {
-  local my_ip sg
+  local my_ip sg rules ids rid
   my_ip="$(curl -fsS --max-time 10 https://checkip.amazonaws.com | tr -d '[:space:]')" \
     || die "could not determine this machine's public IP; refusing to open SSH"
   [[ "$my_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "bad public IP: '$my_ip'"
   sg="$(aws_ ec2 describe-security-groups --filters "Name=group-name,Values=$SG_NAME" \
-        --query 'SecurityGroups[0].GroupId')"
+        --query 'SecurityGroups[0].GroupId')" || die "could not look up security group $SG_NAME"
   if [[ -z "$sg" || "$sg" == "None" ]]; then
     sg="$(aws_ ec2 create-security-group --group-name "$SG_NAME" \
           --description "SSH for $TAG from the owner's IP" \
           --tag-specifications "ResourceType=security-group,Tags=[{Key=Project,Value=$TAG}]" \
-          --query GroupId)"
+          --query GroupId)" || die "could not create security group $SG_NAME"
   fi
-  # Replace any old SSH rule so only the current IP is allowed.
-  local old
-  # shellcheck disable=SC2016  # backticks are JMESPath literals, not shell
-  old="$(aws_ ec2 describe-security-groups --group-ids "$sg" \
-         --query 'SecurityGroups[0].IpPermissions[?FromPort==`22`].IpRanges[].CidrIp')"
-  for cidr in $old; do
-    [[ "$cidr" == "$my_ip/32" ]] && continue
-    aws_ ec2 revoke-security-group-ingress --group-id "$sg" --protocol tcp --port 22 --cidr "$cidr" >/dev/null
+  # Revoke every ingress rule (any protocol, port or address family) except
+  # tcp/22 from this IP, then add that rule if it is missing.
+  rules="$(sg_ingress_rules "$sg")" || die "could not list rules of $sg"
+  ids="$(awk -v want="tcp 22 22 $my_ip/32" '{id=$1; $1=""; sub(/^ /,""); if ($0 != want) print id}' <<<"$rules")"
+  for rid in $ids; do
+    aws_ ec2 revoke-security-group-ingress --group-id "$sg" --security-group-rule-ids "$rid" >/dev/null \
+      || die "could not revoke rule $rid of $sg"
   done
-  if ! grep -qw "$my_ip/32" <<<"$old"; then
+  if ! grep -q " tcp 22 22 $my_ip/32\$" <<<"$rules"; then
     aws_ ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 22 \
-      --cidr "$my_ip/32" >/dev/null
+      --cidr "$my_ip/32" >/dev/null || die "could not allow $my_ip/32 on $sg"
   fi
+  # Verify: exactly one ingress rule, and it is ours.
+  rules="$(sg_ingress_rules "$sg")" || die "could not re-read rules of $sg"
+  [[ "$(awk '{$1=""; sub(/^ /,""); print}' <<<"$rules")" == "tcp 22 22 $my_ip/32" ]] \
+    || die "security group $sg is not SSH-from-$my_ip only:
+$rules"
   echo "$sg"
+}
+
+# One line per ingress rule: "rule-id protocol from-port to-port cidr".
+sg_ingress_rules() {
+  local out
+  # shellcheck disable=SC2016  # backticks are JMESPath literals, not shell
+  out="$(aws_ ec2 describe-security-group-rules --filters "Name=group-id,Values=$1" \
+    --query 'SecurityGroupRules[?IsEgress==`false`].[SecurityGroupRuleId,IpProtocol,FromPort,ToPort,CidrIpv4||CidrIpv6||ReferencedGroupInfo.GroupId||PrefixListId]')" || return 1
+  tr '\t' ' ' <<<"$out" | sed '/^$/d'
 }
 
 cmd_launch() {
@@ -113,7 +128,7 @@ $(list_instances)"
   fi
   ensure_key
   local sg id
-  sg="$(ensure_sg)"
+  sg="$(ensure_sg)" || die "security group not ready; nothing launched"
   id="$(aws_ "${args[@]}" --key-name "$KEY_NAME" --security-group-ids "$sg")"
   echo "launched $id; waiting for it to run..." >&2
   aws_ ec2 wait instance-running --instance-ids "$id"
@@ -123,7 +138,11 @@ $(list_instances)"
 cmd_status() { list_instances; }
 
 # After moving networks: let SSH in from the new public IP only.
-cmd_allow-my-ip() { echo "security group $(ensure_sg) now allows only this IP" >&2; }
+cmd_allow-my-ip() {
+  local sg
+  sg="$(ensure_sg)" || die "security group not updated"
+  echo "security group $sg now allows SSH only from this IP" >&2
+}
 
 cmd_ssh() {
   local ip
@@ -156,13 +175,19 @@ cmd_pull() {
   local ip dest="$REPO/results/aws"
   ip="$(instance_ip)"
   mkdir -p "$dest/logs"
-  local trees
-  trees="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$ip" 'for d in ~/fd-*/; do [ -d "$d/results" ] && basename "$d"; done; true')"
-  for t in $trees; do
+  local trees t
+  trees="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$ip" 'for d in ~/fd-*/; do [ -d "$d/results" ] && basename "$d"; done; true')" \
+    || die "could not list result trees on the instance"
+  # Names come from the instance: accept only fd-<word>, and never follow or
+  # copy symlinks that point outside the tree (--safe-links).
+  while IFS= read -r t; do
+    [[ -z "$t" ]] && continue
+    [[ "$t" =~ ^fd-[A-Za-z0-9_-]+$ ]] || die "unexpected tree name on instance: '$t'"
     mkdir -p "$dest/$t/results"
-    rsync -az -e "ssh ${SSH_OPTS[*]}" "$SSH_USER@$ip:$t/results/" "$dest/$t/results/"
-  done
-  rsync -az -e "ssh ${SSH_OPTS[*]}" "$SSH_USER@$ip:logs/" "$dest/logs/" 2>/dev/null || true
+    rsync -az --safe-links -e "ssh ${SSH_OPTS[*]}" "$SSH_USER@$ip:$t/results/" "$dest/$t/results/" \
+      || die "could not pull $t/results"
+  done <<<"$trees"
+  rsync -az --safe-links -e "ssh ${SSH_OPTS[*]}" "$SSH_USER@$ip:logs/" "$dest/logs/" 2>/dev/null || true
   echo "pulled results to $dest" >&2
 }
 
