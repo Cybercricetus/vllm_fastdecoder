@@ -103,12 +103,16 @@ class CpuOps:
         return SimpleNamespace(synchronize=lambda: None)
 
 
+def _unpinned_staging():
+    st = state.PinnedStaging.__new__(state.PinnedStaging)
+    st._bufs, st._pin = {}, False
+    return st
+
+
 @pytest.fixture(autouse=True)
 def _cpu_mode(monkeypatch):
     monkeypatch.setattr(backend, "OPS", CpuOps)
-    st = state.PinnedStaging.__new__(state.PinnedStaging)
-    st._bufs, st._pin = {}, False
-    monkeypatch.setattr(state, "_STAGING", st)
+    monkeypatch.setattr(state, "_STAGING", {i: _unpinned_staging() for i in range(2)})
     yield
     state.STORE = None
 
@@ -272,9 +276,6 @@ def test_forward_split_overlap_path(monkeypatch):
     monkeypatch.setattr(sr, "submit", submit)
     monkeypatch.setattr(sr, "yield_to_other", lambda: calls.append("yield"))
     monkeypatch.setattr(sr, "ubatch_id", lambda: 1)
-    st = state.PinnedStaging.__new__(state.PinnedStaging)
-    st._bufs, st._pin = {}, False
-    monkeypatch.setitem(state._STAGING_UBATCH, 1, st)
 
     G, C, H, KVH, D, dtype = 10, 20, 8, 2, 64, torch.float32
     sc = _scenario(REQS, G, C, H, KVH, D, dtype, 0)
@@ -292,8 +293,8 @@ def test_forward_split_overlap_path(monkeypatch):
 
     torch.testing.assert_close(output.double(), sc.ref, atol=1e-5, rtol=1e-5)
     assert calls == ["submit", "yield"]
-    assert {"q", "o", "lse"} <= set(st._bufs)
-    assert not state._STAGING._bufs  # micro-batch 0's buffers untouched
+    assert {"q", "o", "lse"} <= set(state._STAGING[1]._bufs)
+    assert not state._STAGING[0]._bufs  # micro-batch 0's buffers untouched
 
 
 def test_engine_core_patch(monkeypatch):

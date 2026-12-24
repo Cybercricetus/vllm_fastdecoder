@@ -126,17 +126,11 @@ class PinnedStaging:
         return buf[:numel].view(shape)
 
 
-_STAGING: PinnedStaging | None = None
-_STAGING_UBATCH: dict[int, PinnedStaging] = {}  # micro-batches 1.. (S/R spike)
+_STAGING: dict[int, PinnedStaging] = {}  # by micro-batch; 0 in unsplit steps
 
 
 def staging(ubatch: int = 0) -> PinnedStaging:
-    global _STAGING
-    if ubatch:
-        st = _STAGING_UBATCH.get(ubatch)
-        if st is None:
-            st = _STAGING_UBATCH[ubatch] = PinnedStaging()
-        return st
-    if _STAGING is None:
-        _STAGING = PinnedStaging()
-    return _STAGING
+    st = _STAGING.get(ubatch)
+    if st is None:
+        st = _STAGING[ubatch] = PinnedStaging()
+    return st

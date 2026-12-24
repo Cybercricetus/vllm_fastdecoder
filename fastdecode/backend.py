@@ -122,6 +122,9 @@ class FastDecodeMetadataBuilder(FlashAttentionMetadataBuilder):
     _cudagraph_support = AttentionCGSupport.NEVER
     supports_update_block_table: bool = False
     supports_draft_decode_metadata_update: bool = False
+    # steps, P reqs, S reqs, F reqs, CPU tokens. Shared: S/R mode has one builder
+    # per micro-batch, and the statistics are per step.
+    _acc = [0, 0, 0, 0, 0]
 
     @classmethod
     def get_cudagraph_support(cls, vllm_config, kv_cache_spec) -> AttentionCGSupport:
@@ -131,8 +134,9 @@ class FastDecodeMetadataBuilder(FlashAttentionMetadataBuilder):
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
         self.supports_draft_decode_metadata_update = False
         state.ensure_store(vllm_config, kv_cache_spec, layer_names)
-        self._n_builds = 0
-        self._acc = [0, 0, 0, 0, 0]  # steps, P reqs, S reqs, F reqs, CPU tokens
+        if config.sr_enabled():
+            # here rather than at plugin load: only the worker needs the V2 runner
+            sr.apply_worker_patches()
 
     def use_cascade_attention(self, *args, **kwargs) -> bool:
         return False
@@ -179,7 +183,7 @@ class FastDecodeMetadataBuilder(FlashAttentionMetadataBuilder):
 
     def _log_stats(self, hp, num_reqs) -> None:
         a = self._acc
-        a[0] += 1
+        a[0] += 0.5 if sr.split_active() else 1  # a split step is built in two halves
         if hp is None:
             a[1] += num_reqs
         else:
@@ -187,14 +191,14 @@ class FastDecodeMetadataBuilder(FlashAttentionMetadataBuilder):
             a[2] += hp.n_s
             a[3] += int(hp.f_cu.numel()) - 1
             a[4] += int(hp.s_cpu_lens.sum())
-        if a[0] % 50 == 0:
+        if a[0] >= 50:
             logger.warning(
                 "FastDecode stats (last 50 steps): avg reqs/step all-GPU=%.1f "
                 "split-decode=%.1f fresh-prefill-on-CPU=%.1f, avg CPU KV tokens "
                 "read per layer per step=%.0f",
                 a[1] / 50, a[2] / 50, a[3] / 50, a[4] / 50,
             )
-            self._acc = [a[0], 0, 0, 0, 0]
+            a[:] = [0, 0, 0, 0, 0]
 
 
 class FastDecodeImpl(FlashAttentionImpl):
