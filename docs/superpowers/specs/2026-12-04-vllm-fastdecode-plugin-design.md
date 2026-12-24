@@ -1,12 +1,12 @@
 # vllm-fastdecode: design
 
-*Status: draft v2, 2026-12-04. Rewritten to build on the existing proof of concept (PoC). Open questions are in §13.*
+*Status: draft v4, 2026-12-24. Builds on the existing proof of concept (PoC). Test hardware is AWS (§4). The open questions in §13 are postponed.*
 
 **Related documents**
 - [Feasibility study](../../fastdecode-vllm-feasibility.md): paper summary, vLLM's extension points with code references, rough performance estimates, risks. It was written before the PoC was read. Its architecture (§5) and plan (§7) assume all KV lives on the CPU; where it differs from this document, this document wins.
 - The PoC: <https://github.com/Cybercricetus/vllm_fastdecoder>.
   - `master` (`a360916`): an unpipelined prototype on vLLM 0.31.0.
-  - PR #1 (`feat/sr-split`, `0ca81a7`): adds the Figure 5 pipeline. It hasn't been run yet.
+  - PR #1 (`feat/sr-split`, `d6fd91d`): adds the Figure 5 pipeline. It passes CPU-only tests but hasn't been run on a GPU yet.
 
 **Terminology**
 - **GPU tier / CPU tier:** KV blocks kept in GPU memory and in host memory. The scheduler sees both as one pool of block IDs. IDs at or above G (the number of GPU blocks) live in host memory.
@@ -64,15 +64,13 @@
   - Results come with bootstrap 95% intervals, Welch's t-test and Mann-Whitney.
   - Arms: `baseline`; `baseline_pw` (piecewise CUDA graphs only); `fd_c0` (the FastDecode path with an empty CPU tier, to measure overhead); `fastdecode`.
 
-**PR #1: the Figure 5 pipeline (not yet run).**
-- It runs vLLM's dual-batch overlap (DBO) on one GPU by patching the same three functions as the AFD plugin: `maybe_build_ubatch_runner`, `dispatch_cg_and_sync_dp` and `UBatchRunner._make_forward_contexts`.
+**PR #1: the Figure 5 pipeline (not yet run on a GPU).**
+- It runs vLLM's dual-batch overlap (DBO) on one GPU by patching five pieces of the V2 model runner. Three are the ones the AFD plugin patches, `maybe_build_ubatch_runner`, `dispatch_cg_and_sync_dp` and `UBatchRunner._make_forward_contexts`; the other two are `create_ubatch_slices` and `UBatchContext.__exit__`. The worker's metadata builder installs them, so other vLLM processes never import the V2 runner.
 - In each layer, a micro-batch hands its CPU part to a worker thread, yields, and collects the result when it resumes. The kernels release the GIL, and each micro-batch has its own staging buffers.
-- It adds the arms `baseline_eager`, `fastdecode_eager` and `fastdecode_sr`, and the test script `scripts/sr_spike.sh`.
-- Known limitations, as listed in the PR:
-  - an exception in the CPU job hangs the step;
-  - micro-batches are split at the token midpoint, not by CPU work;
-  - steps are split even when they have no CPU work;
-  - no tests cover the patches or the hand-off order.
+- It splits a step only when a scheduled request has KV in the CPU tier and the step has no prefill. The cut goes where the two halves' CPU work (CPU blocks per request) is closest, not at the token midpoint.
+- An exception in either micro-batch, on the CPU worker or in the thread itself, fails the step with its cause instead of deadlocking.
+- It adds the arms `baseline_eager`, `fastdecode_eager` and `fastdecode_sr`, the test script `scripts/sr_spike.sh`, and `tests/test_sr.py`, which runs vLLM's real micro-batch threads and hand-off protocol on the CPU.
+- The four limitations the PR first listed (hang on exception, midpoint split, splitting steps with no CPU work, no tests) were fixed in `d6fd91d`. None of it has run on a GPU.
 
 **Limits of the evidence so far.** The README's worked example is vicuna-7b on a 16 GB laptop GPU (RTX 3080 Ti). Vicuna-7b has one KV head per query head, which makes it the most favorable case. GQA models, whose KV is 4–8× smaller, haven't been measured.
 
@@ -120,7 +118,7 @@
 | The GPU block count is fixed once `_initialize_kv_caches` returns | The extensible KV cache, on by default on CUDA, settles the GPU block count only after warmup | Turn it off (`--no-enable-extensible-kv-cache`) or adapt the tier boundary. The PoC's ID-based split assumes G never changes. |
 | Everything else it touches: `_initialize_kv_caches`, `FreeKVCacheBlockQueue.prepend_n`/`append_n`, `KVCacheConfig.num_blocks`, the FlashAttention backend classes and helpers, the three DBO functions | Still present | Re-verify behavior, not just names. |
 
-**Micro-batching on one GPU.** v0.34.0 still builds the micro-batch runner only when data parallelism is above 1, so PR #1's three patches remain necessary. vLLM `main` has since added a single-rank split, but only for tensor-parallel setups, which need two or more GPUs.
+**Micro-batching on one GPU.** v0.34.0 still builds the micro-batch runner only when data parallelism is above 1, so PR #1's patches remain necessary. vLLM `main` has since added a single-rank split, but only for tensor-parallel setups, which need two or more GPUs.
 
 **CUDA graphs.** The backend runs attention outside CUDA graphs (piecewise mode). The pipelined mode needs fully eager execution.
 
@@ -128,7 +126,17 @@
 
 **License.** The PoC repo has no license. Apache-2.0 needs both authors to agree (§13).
 
-**Development machine.** The Mac has no CUDA. The kernel's scalar fallback may let the CPU tests run locally once OpenMP is installed; that hasn't been tried. Everything else needs a Linux machine with an NVIDIA GPU.
+**Development machine.** The Mac has no CUDA. The kernel's scalar fallback may let the CPU tests run locally once OpenMP is installed; that hasn't been tried. Everything else runs on AWS, reached over SSH from the Mac.
+
+**Test hardware: AWS.** The project owner chose AWS. The instance choices are my calls.
+- **Development and Phase 0:** g6 instances (1× NVIDIA L4, 24 GB). A 24 GB GPU is FastDecode's sweet spot. Smaller g6 sizes are enough for correctness runs.
+- **Benchmarks:** two setups, so the gap between them shows how much host memory bandwidth matters.
+  - *Typical cloud host:* g6.16xlarge (1× L4; 64 vCPU AMD EPYC 7R13, 256 GiB; about $3.40/hr on-demand). Its CPU is older (DDR4, no AVX-512); the PoC's AVX2 kernel runs on it.
+  - *Modern host:* g7.8xlarge (1× RTX PRO 4500, 32 GB; 32 vCPU Intel Xeon 6, 128 GiB).
+- **Clean headline numbers:** optionally, one run on a full-host size. VM slices share memory bandwidth with other tenants, so a full host gives cleaner results.
+- **Cluster phase:** AWS CPU instances on the same network.
+- **Region:** one where both g6 and g7 are offered (G7 launched in US East (Ohio) and US West (Oregon)).
+- **Prerequisite:** the account's "Running On-Demand G and VT instances" quota must be at least 64 vCPUs. Increases can take a day or more.
 
 ## 5. Approach (decided)
 
@@ -158,7 +166,7 @@
 | `fastdecode/plan.py` | Per-step P/S/F plan | Add continuation chunks (§7.2) |
 | `fastdecode/backend.py` | FlashAttention subclass: split, CPU part, merge | Update imports; re-check FlashAttention internals |
 | `fastdecode/cpu_ops.py`, `csrc/cpu_attn.cpp` | CPU kernel, compiled on first use | None expected |
-| `fastdecode/sr.py` (PR #1) | Micro-batching patches; CPU part on a worker thread | Port it; fix the known limitations (§7.1) |
+| `fastdecode/sr.py` (PR #1) | Micro-batching patches; CPU part on a worker thread | Port the five patches to 0.34's V2 runner (§7.1) |
 | `fastdecode/verify.py` | Online self-check | None expected |
 | `fastdecode/compat/` *(new)* | All patches of vLLM internals, each with its reason, pinned upstream reference and removal plan; a startup check for supported vLLM versions | New |
 | `fastdecode/scheduler.py` *(new, Phase 3)* | Load-aware admission (§7.4) | New |
@@ -196,11 +204,10 @@ vllm serve <model> --attention-backend FASTDECODE \
 
 ### 7.1 Make the pipeline robust
 
-These are PR #1's known limitations:
-- When the CPU job raises, fail the step instead of hanging.
-- Split micro-batches by CPU work, not at the token midpoint.
-- Split only steps that have CPU-tier work.
-- Add unit tests for the patches and the hand-off order.
+PR #1's original limitations are fixed on 0.31 (§2). What remains:
+- Validate it on a GPU (Phase 0).
+- Port its five patches to 0.34; `tests/test_sr.py` must pass there too.
+- Check that the CPU-work split still balances when requests have very uneven CPU-tier lengths. If it doesn't, weigh requests by tokens on the CPU rather than blocks.
 
 ### 7.2 Chunked prefill and prefix caching
 
@@ -246,7 +253,7 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 
 ## 9. Phases
 
-**Phase 0: reproduce and validate on 0.31** (about 1 week, on the machine the PoC ran on)
+**Phase 0: reproduce and validate on 0.31** (about 1 week, on AWS g6)
 - Re-run the PoC's benchmark and record the hardware, model and numbers.
 - Run PR #1's `sr_spike.sh`. It must pass these checks:
   - no hang, and some steps actually micro-batched;
@@ -255,14 +262,14 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 
   Fix what fails, then merge PR #1 once it passes.
 - Calibrate the performance model.
-- **Go/no-go:** the speedup reproduces. If it doesn't, the project owner decides what happens next.
+- **Go/no-go:** the speedup reproduces on AWS g6. If it doesn't, the project owner decides what happens next.
 
 **Phase 1: port to 0.34** (about 1–2 weeks)
 - The changes in §4's table, `compat/` with its version check, and the named backend.
 - **Exit:** the PoC's tests, the GPU self-test and token parity all pass on 0.34. Benchmark results match the 0.31 numbers within noise, or the difference is explained.
 
 **Phase 2: complete and fast** (about 3–5 weeks)
-- The pipeline on 0.34, with the fixes in §7.1.
+- The pipeline on 0.34 (§7.1).
 - Chunked prefill and prefix caching (§7.2).
 - NUMA-aware thread pinning.
 - GQA models and the headline benchmark.
@@ -283,12 +290,12 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 ## 10. Risks
 
 - **vLLM internals keep changing.** Mitigation: version pin, `compat/`, CI against vLLM `main`.
-- **PR #1 is unverified.** Phase 0 tests it first.
+- **PR #1 has not run on a GPU.** Its CPU-only tests pass; Phase 0 tests it on a GPU first.
 - **GQA models may gain much less** than the PoC's model did.
 - **The extensible KV cache interaction is subtle.** Turning it off is the safe default.
 - **Host-core contention.** vLLM's own processes compete with the CPU attention threads for cores.
 - **Per-token latency goes up.** This is a throughput feature.
-- **Missing prerequisites:** no license yet, and no confirmed access to a GPU machine (§13).
+- **Missing prerequisites:** no license yet (§13), and AWS GPU quota increases can take days.
 
 ## 11. Left to the builder
 
@@ -303,7 +310,8 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 - Build on the PoC in its repo, on the branch `port-vllm-0.34`.
 - A general plugin, not a platform plugin.
 - Eventually test on cloud GPUs paired with CPU clusters.
-- Hardware for the first phase is left to me.
+- Test on AWS.
+- The open questions in §13 are postponed.
 
 **My calls, open to correction**
 - **Architecture and code:**
@@ -312,7 +320,7 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
   - a named backend instead of `CUSTOM`.
 - **Sequencing:**
   - validate PR #1 on 0.31 before the port;
-  - first-phase hardware is the machine the PoC ran on (access pending);
+  - AWS instances: g6 for development and Phase 0; g6.16xlarge and g7.8xlarge for benchmarks (§4);
   - the phases in §9.
 - **Evaluation and licensing:**
   - the evaluation additions in §8;
@@ -320,6 +328,7 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 
 ## 13. Open questions
 
-1. **PoC results.** Which branch produced the speedup? On what machine (GPU, CPU, RAM), with which model and workload? How large was it?
-2. **Access.** Can the builder reach that machine over SSH, or will scripts be run by hand?
-3. **License.** Do both authors agree to Apache-2.0?
+The project owner has postponed these. Neither blocks Phase 0. Access is settled: the builder reaches the AWS instances over SSH.
+
+1. **PoC results.** Which branch produced the speedup? On what machine (GPU, CPU, RAM), with which model and workload? How large was it? Phase 0 re-measures on AWS either way.
+2. **License.** Do both authors agree to Apache-2.0? It's needed before the RFC and before any move into `vllm-project`.
