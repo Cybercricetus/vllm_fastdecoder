@@ -1,4 +1,4 @@
-"""The only change to vLLM itself: the scheduler sees G + C KV blocks.
+"""The engine-core patches: the scheduler sees G + C KV blocks.
 
 EngineCore._initialize_kv_caches profiles GPU memory, initializes the workers'
 GPU KV cache with G blocks, and returns the KVCacheConfig the scheduler is
@@ -21,6 +21,12 @@ logger = logging.getLogger("fastdecode")
 _GPU_BLOCKS: int | None = None
 
 
+# Patch: GPU-first free queue.
+# Why: vLLM recycles freed blocks first, so a freed CPU block would be handed
+#   out while GPU blocks are idle.
+# Upstream: vllm/v1/core/kv_cache_utils.py, FreeKVCacheBlockQueue.prepend_n,
+#   at 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0).
+# Remove when: vLLM can allocate by memory tier (a CPU tier it manages itself).
 def _apply_gpu_first_free_queue() -> None:
     """Keep every free GPU block ahead of every free CPU block.
 
@@ -51,32 +57,38 @@ def _apply_gpu_first_free_queue() -> None:
     FreeKVCacheBlockQueue.prepend_n = prepend_n
 
 
+# Patch: capacity check.
+# Why: vLLM refuses to start unless the *GPU* KV cache can hold one
+#   max_model_len request. With a CPU tier a request may span both tiers, so
+#   the CPU blocks count in that admission check too.
+# Upstream: vllm/v1/core/kv_cache_planning.py, _check_enough_kv_cache_memory,
+#   at 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0).
+# Remove when: vLLM's sizing knows about a CPU tier for the KV cache.
 def _apply_capacity_check_patch() -> None:
-    """vLLM refuses to start unless the *GPU* KV cache can hold one
-    max_model_len request. With a CPU tier a request may span both tiers, so
-    count the CPU blocks in that admission check too."""
-    import vllm.v1.core.kv_cache_utils as kvu
+    from vllm.v1.core import kv_cache_planning
 
-    orig = kvu._check_enough_kv_cache_memory
+    orig = kv_cache_planning._check_enough_kv_cache_memory
     if getattr(orig, "_fastdecode_patched", False):
         return
 
     @functools.wraps(orig)
-    def check(available_memory, get_needed_memory, max_model_len, estimate_max_model_len):
-        extra = 0
-        try:
-            groups = get_needed_memory.args[1]  # partial(_max_memory_usage..., cfg, groups)
-            per_block = kvu._pool_bytes_per_block(groups)
-            extra = config._resolve(per_block) * per_block
-        except Exception:
-            logger.warning("FastDecode: could not size the CPU tier for the capacity check")
-        return orig(available_memory + extra, get_needed_memory, max_model_len,
-                    estimate_max_model_len)
+    def check(builder, vllm_config, kv_cache_groups, available_memory, after_warmup=False):
+        per_block = kv_cache_planning._pool_bytes_per_block(vllm_config, kv_cache_groups)
+        extra = config._resolve(per_block) * per_block
+        return orig(builder, vllm_config, kv_cache_groups, available_memory + extra,
+                    after_warmup)
 
     check._fastdecode_patched = True  # type: ignore[attr-defined]
-    kvu._check_enough_kv_cache_memory = check
+    kv_cache_planning._check_enough_kv_cache_memory = check
 
 
+# Patch: G + C blocks for the scheduler, with a fixed G.
+# Why: the workers allocate G GPU blocks; the scheduler has to be told G + C.
+#   C is added to a copy of the config, so G must be final by then: the
+#   extensible KV cache, which sizes the GPU cache after warmup, is turned off.
+# Upstream: vllm/v1/engine/core.py, EngineCore._initialize_kv_caches,
+#   at 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0).
+# Remove when: vLLM lets a plugin add KV blocks outside the GPU cache.
 def apply_engine_core_patch() -> None:
     from vllm.v1.engine.core import EngineCore
 
@@ -87,6 +99,10 @@ def apply_engine_core_patch() -> None:
 
     @functools.wraps(orig)
     def _initialize_kv_caches(self, vllm_config):
+        if vllm_config.cache_config.enable_extensible_kv_cache:
+            self.model_executor.disable_extensible_kv_cache(
+                "FastDecode places its CPU blocks after a fixed number of GPU blocks"
+            )
         kv_cfg = orig(self, vllm_config)
         num_cpu = config.resolve_num_cpu_blocks(kv_cfg)
         if num_cpu <= 0:
@@ -106,8 +122,6 @@ def apply_engine_core_patch() -> None:
         if config.sr_enabled():
             if not vllm_config.parallel_config.enable_dbo:
                 problems.append("enable_dbo=True (FASTDECODE_SR=1)")
-            if not vllm_config.use_v2_model_runner:
-                problems.append("VLLM_USE_V2_MODEL_RUNNER=1 (FASTDECODE_SR=1)")
             if not vllm_config.model_config.enforce_eager:
                 # micro-batched steps hand off mid-layer; never capture them
                 problems.append("enforce_eager=True (FASTDECODE_SR=1)")
@@ -126,7 +140,7 @@ def apply_engine_core_patch() -> None:
         _apply_gpu_first_free_queue()
         new_cfg = copy.copy(kv_cfg)
         new_cfg.num_blocks = kv_cfg.num_blocks + num_cpu
-        bs = kv_cfg.kv_cache_groups[0].kv_cache_spec.block_size
+        bs = kv_cfg.kv_cache_groups[0].block_size
         logger.warning(
             "FastDecode: scheduler KV capacity %d GPU + %d CPU blocks = %d tokens "
             "(GPU-only would be %d tokens)",

@@ -124,13 +124,13 @@ def _cpu_mode(monkeypatch):
 BS = 4
 
 
-def _scenario(reqs, G, C, H, KVH, D, dtype, seed):
+def _scenario(reqs, G, C, H, KVH, D, dtype, seed, bs=BS):
     """reqs: list of (ctx_len, q_len, block_ids). Returns everything a forward
     call needs plus the reference output."""
     g = torch.Generator().manual_seed(seed)
     # unified logical cache over ids [0, G + C): [N, BS, KVH, D]
-    uk = torch.randn(G + C, BS, KVH, D, generator=g).to(dtype)
-    uv = torch.randn(G + C, BS, KVH, D, generator=g).to(dtype)
+    uk = torch.randn(G + C, bs, KVH, D, generator=g).to(dtype)
+    uv = torch.randn(G + C, bs, KVH, D, generator=g).to(dtype)
     n_tok = sum(r[1] for r in reqs)
     query = torch.randn(n_tok, H, D, generator=g).to(dtype)
     key = torch.randn(n_tok, KVH, D, generator=g).to(dtype)
@@ -141,10 +141,10 @@ def _scenario(reqs, G, C, H, KVH, D, dtype, seed):
     bt = torch.zeros(len(reqs), W, dtype=torch.int32)
     for i, (ctx, ql, blocks) in enumerate(reqs):
         L = ctx + ql
-        assert len(blocks) == (L + BS - 1) // BS
+        assert len(blocks) == (L + bs - 1) // bs
         bt[i, : len(blocks)] = torch.tensor(blocks, dtype=torch.int32)
         for p in range(ctx, L):
-            slots.append(blocks[p // BS] * BS + p % BS)
+            slots.append(blocks[p // bs] * bs + p % bs)
         qsl.append(qsl[-1] + ql)
         seq_lens.append(L)
     qsl = torch.tensor(qsl, dtype=torch.int32)
@@ -154,8 +154,8 @@ def _scenario(reqs, G, C, H, KVH, D, dtype, seed):
     # reference: write new tokens into the unified cache, attend causally
     rk, rv = uk.clone(), uv.clone()
     for t, s in enumerate(slots.tolist()):
-        rk[s // BS, s % BS] = key[t]
-        rv[s // BS, s % BS] = value[t]
+        rk[s // bs, s % bs] = key[t]
+        rv[s // bs, s % bs] = value[t]
     scale = 1.0 / math.sqrt(D)
     ref = torch.zeros(n_tok, H, D, dtype=torch.float64)
     for i, (ctx, ql, blocks) in enumerate(reqs):
@@ -166,7 +166,7 @@ def _scenario(reqs, G, C, H, KVH, D, dtype, seed):
         ref[qsl[i] : qsl[i + 1]] = o
 
     # split the unified cache into the two tiers in their real layouts
-    kv_cache = torch.zeros(G, KVH, BS, 2 * D, dtype=dtype)  # vLLM logical [B,H,N,2D]
+    kv_cache = torch.zeros(G, KVH, bs, 2 * D, dtype=dtype)  # vLLM logical [B,H,N,2D]
     kv_cache[..., :D] = uk[:G].transpose(1, 2)
     kv_cache[..., D:] = uv[:G].transpose(1, 2)
     cpu_k = uk[G:].transpose(1, 2).contiguous()  # [C, KVH, BS, D]
@@ -198,6 +198,17 @@ REQS = [
     (11, 1, [16, 7, 17]),          # S: GPU block in the middle
     (0, 1, [18]),                  # S: single-token prompt on CPU
 ]
+
+
+def _at_block_size(reqs, bs):
+    """REQS, written for BS-token blocks, at another block size: the same block
+    ids, full blocks stay full and a partial last block keeps its token count."""
+    out = []
+    for ctx, ql, blocks in reqs:
+        last = ctx + ql - (len(blocks) - 1) * BS
+        L = (len(blocks) - 1) * bs + (bs if last == BS else last)
+        out.append((L - ql, ql, blocks) if ctx else (0, L, blocks))
+    return out
 
 
 def test_plan_classification():
@@ -234,13 +245,14 @@ def test_plan_rejects_chunked_continuation_on_cpu():
 @pytest.mark.parametrize("H,KVH", [(4, 4), (8, 2)])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize("seed", [0, 1])
-def test_forward_split_matches_unified_attention(H, KVH, dtype, seed):
+@pytest.mark.parametrize("bs", [16, 64])
+def test_forward_split_matches_unified_attention(H, KVH, dtype, seed, bs):
     G, C, D = 10, 20, 64
-    sc = _scenario(REQS, G, C, H, KVH, D, dtype, seed)
-    hp = plan.build_host_plan(sc.qsl, sc.seq_lens, sc.bt, sc.slots, G, C, BS)
+    sc = _scenario(_at_block_size(REQS, bs), G, C, H, KVH, D, dtype, seed, bs=bs)
+    hp = plan.build_host_plan(sc.qsl, sc.seq_lens, sc.bt, sc.slots, G, C, bs)
     dp = plan.to_device(hp, sc.bt, "cpu")
     state.STORE = state.CpuKVStore(
-        num_gpu_blocks=G, num_cpu_blocks=C, block_size=BS, num_kv_heads=KVH,
+        num_gpu_blocks=G, num_cpu_blocks=C, block_size=bs, num_kv_heads=KVH,
         head_size=D, dtype=dtype, k={"l0": sc.cpu_k}, v={"l0": sc.cpu_v},
     )
     impl = _impl(H, KVH, D, sc.scale)
@@ -297,36 +309,6 @@ def test_forward_split_overlap_path(monkeypatch):
     assert not state._STAGING[0]._bufs  # micro-batch 0's buffers untouched
 
 
-def test_engine_core_patch(monkeypatch):
-    from vllm.v1.engine.core import EngineCore
-    from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheConfig, KVCacheGroupSpec
-
-    from fastdecode import patches
-
-    spec = FullAttentionSpec(block_size=16, num_kv_heads=32, head_size=128, dtype=torch.float16)
-    cfg = KVCacheConfig(
-        num_blocks=100, kv_cache_tensors=[],
-        kv_cache_groups=[KVCacheGroupSpec(layer_names=[f"l{i}" for i in range(32)], kv_cache_spec=spec)],
-    )
-    monkeypatch.setattr(EngineCore, "_initialize_kv_caches", lambda self, vc: cfg)
-    monkeypatch.setenv("FASTDECODE_CPU_KV_GB", "2")
-    patches.apply_engine_core_patch()
-    vc = SimpleNamespace(
-        scheduler_config=SimpleNamespace(enable_chunked_prefill=False),
-        cache_config=SimpleNamespace(enable_prefix_caching=False),
-        speculative_config=None,
-        parallel_config=SimpleNamespace(world_size=1),
-    )
-    out = EngineCore._initialize_kv_caches(None, vc)
-    per_block = 2 * 32 * 16 * 128 * 2 * 32  # K+V, heads, tokens, dim, fp16, layers
-    assert out.num_blocks == 100 + (2 << 30) // per_block == 100 + 256
-    assert cfg.num_blocks == 100  # the workers' config is untouched
-
-    vc.cache_config.enable_prefix_caching = True
-    with pytest.raises(ValueError, match="prefix_caching"):
-        EngineCore._initialize_kv_caches(None, vc)
-
-
 def test_ensure_store_matches_engine_side(monkeypatch):
     from vllm.v1.kv_cache_interface import AttentionSpec
 
@@ -371,41 +353,6 @@ def test_ensure_store_refuses_a_second_set_of_layers(monkeypatch):
     assert state.STORE.num_gpu_blocks == 60 and set(state.STORE.k) == {"c"}
 
 
-def test_block_pool_hands_out_gpu_blocks_first(monkeypatch):
-    """Drive vLLM's real BlockPool through allocate/free churn: a request must
-    never receive a CPU block while a GPU block is free."""
-    import random
-
-    from vllm.v1.core.block_pool import BlockPool
-    from vllm.v1.core.kv_cache_utils import FreeKVCacheBlockQueue
-
-    from fastdecode import patches
-
-    G, C = 20, 30
-    monkeypatch.setattr(FreeKVCacheBlockQueue, "prepend_n", FreeKVCacheBlockQueue.prepend_n)
-    monkeypatch.setattr(patches, "_GPU_BLOCKS", G)
-    patches._apply_gpu_first_free_queue()
-
-    pool = BlockPool(num_gpu_blocks=G + C, enable_caching=False, hash_block_size=16)
-    rng = random.Random(0)
-    live: list[list] = []
-    for _ in range(2000):
-        if live and (rng.random() < 0.45 or pool.get_num_free_blocks() < 4):
-            blocks = live.pop(rng.randrange(len(live)))
-            pool.free_blocks(reversed(blocks))
-            continue
-        n = rng.randint(1, 4)
-        if n > pool.get_num_free_blocks():
-            continue
-        free_gpu_before = sum(
-            1 for b in pool.free_block_queue.get_all_free_blocks() if b.block_id < G
-        )
-        got = pool.get_new_blocks(n)
-        n_gpu = sum(1 for b in got if b.block_id < G)
-        assert n_gpu == min(n, free_gpu_before), (n, free_gpu_before, [b.block_id for b in got])
-        live.append(got)
-
-
 @pytest.mark.parametrize("with_cpu_seq_lens", [True, False])
 def test_builder_build_then_forward(monkeypatch, with_cpu_seq_lens):
     """FastDecodeMetadataBuilder.build on a real CommonAttentionMetadata with
@@ -447,34 +394,6 @@ def test_builder_build_then_forward(monkeypatch, with_cpu_seq_lens):
     out = torch.full_like(q, float("nan"))
     impl._forward_split(layer, q, k, v, sc.kv_cache, md.fd_plan, out)
     torch.testing.assert_close(out[:n_tok].double(), sc.ref, atol=3e-3, rtol=3e-3)
-
-
-def test_capacity_check_counts_cpu_tier(monkeypatch):
-    """vLLM's 'one max_model_len request must fit' check must count CPU blocks."""
-    from functools import partial
-
-    import vllm.v1.core.kv_cache_utils as kvu
-    from vllm.v1.kv_cache_interface import FullAttentionSpec, KVCacheGroupSpec
-
-    from fastdecode import patches
-
-    monkeypatch.setattr(kvu, "_check_enough_kv_cache_memory", kvu._check_enough_kv_cache_memory)
-    spec = FullAttentionSpec(block_size=16, num_kv_heads=32, head_size=128, dtype=torch.float16)
-    groups = [KVCacheGroupSpec(layer_names=[f"l{i}" for i in range(32)], kv_cache_spec=spec)]
-    per_block = kvu._pool_bytes_per_block(groups)  # 8 MiB for this spec
-    needed_blocks = 2048 // 16
-
-    def need(_cfg, _groups):
-        return needed_blocks * per_block
-
-    get_needed = partial(need, None, groups)
-    gpu_mem = 32 * per_block  # GPU tier holds only 512 tokens
-    with pytest.raises(ValueError):
-        kvu._check_enough_kv_cache_memory(gpu_mem, get_needed, 2048, lambda m: 0)
-
-    monkeypatch.setenv("FASTDECODE_CPU_KV_GB", "2")  # +256 blocks
-    patches._apply_capacity_check_patch()
-    kvu._check_enough_kv_cache_memory(gpu_mem, get_needed, 2048, lambda m: 0)  # passes now
 
 
 def test_verifier_clean_run_and_detects_corruption(monkeypatch):

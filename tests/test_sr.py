@@ -168,12 +168,12 @@ def test_stats_count_a_split_step_once(patched, monkeypatch):
 def test_patches_are_installed_by_the_worker_not_at_plugin_load(monkeypatch):
     from vllm.v1.attention.backends.flash_attn import FlashAttentionMetadataBuilder
 
-    from fastdecode import patches
+    from fastdecode.compat import engine_core
 
     calls = []
     monkeypatch.setenv("FASTDECODE_CPU_KV_GB", "1")
     monkeypatch.setenv("FASTDECODE_SR", "1")
-    monkeypatch.setattr(patches, "apply_engine_core_patch", lambda: None)
+    monkeypatch.setattr(engine_core, "apply_engine_core_patch", lambda: None)
     monkeypatch.setattr(sr, "apply_worker_patches", lambda: calls.append(1))
     monkeypatch.setattr(state, "ensure_store", lambda *a: None)
     monkeypatch.setattr(FlashAttentionMetadataBuilder, "__init__", lambda self, *a: None)

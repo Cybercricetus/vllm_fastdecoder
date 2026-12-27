@@ -16,7 +16,7 @@ eval = ["datasets", "scipy", "numpy", "pandas", "pytest", "ninja"]
 fastdecode = "fastdecode:register"
 
 [tool.setuptools]
-packages = ["fastdecode"]
+packages = ["fastdecode", "fastdecode.compat"]
 
 [tool.setuptools.package-data]
 fastdecode = ["csrc/*.cpp"]

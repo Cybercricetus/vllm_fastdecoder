@@ -1,4 +1,4 @@
-"""FastDecode attention backend for vLLM v0.31 (FlashAttention + CPU KV tier).
+"""FastDecode attention backend for vLLM v0.36 (FlashAttention + CPU KV tier).
 
 Registered as AttentionBackendEnum.CUSTOM; select it with
 `--attention-backend CUSTOM` (or `LLM(..., attention_backend="CUSTOM")`).
@@ -70,6 +70,7 @@ class FastDecodeBackend(FlashAttentionBackend):
     # K/V have to be written from inside forward(), which runs eagerly (it is a
     # piecewise-cudagraph splitting op).
     forward_includes_kv_cache_update: bool = True
+    supports_kv_cache_update_bypass: bool = False
 
     @staticmethod
     def get_name() -> str:
