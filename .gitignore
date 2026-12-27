@@ -9,6 +9,9 @@ dist/
 # virtualenv (uv venv)
 .venv/
 
+# local CPU-only test environment (infra/dev/mac_env.sh)
+.dev/
+
 # experiment outputs: results/<timestamp>/, results/correctness/, quick*.jsonl ...
 # To commit a run for the report, move it to results/final/ (kept below).
 results/*

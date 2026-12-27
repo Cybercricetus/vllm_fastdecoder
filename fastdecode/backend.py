@@ -20,7 +20,6 @@ import logging
 
 import torch
 
-from vllm.utils.torch_utils import is_quantized_kv_cache
 from vllm.v1.attention.backend import AttentionCGSupport, AttentionType
 from vllm.v1.attention.backends import flash_attn as _fa
 from vllm.v1.attention.backends.flash_attn import (
@@ -29,6 +28,7 @@ from vllm.v1.attention.backends.flash_attn import (
     FlashAttentionMetadata,
     FlashAttentionMetadataBuilder,
 )
+from vllm.v1.kv_cache_interface import is_quantized_kv_cache
 
 from fastdecode import config, cpu_ops, sr, state, verify
 from fastdecode.plan import DevicePlan, build_host_plan, to_device

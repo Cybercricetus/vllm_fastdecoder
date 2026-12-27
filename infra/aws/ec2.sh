@@ -156,7 +156,7 @@ cmd_sync() {
   local ip
   ip="$(instance_ip)"
   rsync -az --delete -e "ssh ${SSH_OPTS[*]}" \
-    --exclude '.venv*/' --exclude 'results/' --exclude '__pycache__/' --exclude '.git/' \
+    --exclude '.venv*/' --exclude '.dev/' --exclude 'results/' --exclude '__pycache__/' --exclude '.git/' \
     "${1%/}/" "$SSH_USER@$ip:${2%/}/"
 }
 

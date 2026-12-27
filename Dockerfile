@@ -1,6 +1,6 @@
-# Reproducible environment: the official vLLM 0.31.0 image + this plugin.
+# Reproducible environment: the official vLLM 0.36.0 image + this plugin.
 # Pin by digest for publication, e.g. vllm/vllm-openai@sha256:<digest>
-FROM vllm/vllm-openai:v0.31.0
+FROM vllm/vllm-openai:v0.36.0
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends g++ \
