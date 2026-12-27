@@ -405,6 +405,27 @@ def test_builder_ignores_block_sizes_when_not_enabled(monkeypatch):
     assert state.STORE is None
 
 
+def _real_impl(**kwargs):
+    return backend.FastDecodeImpl(
+        num_heads=8, head_size=64, scale=0.125, num_kv_heads=4, alibi_slopes=None,
+        sliding_window=None, kv_cache_dtype="auto", **kwargs)
+
+
+def test_impl_refuses_a_layer_that_shares_kv(monkeypatch):
+    """Such a layer never writes KV, so its own CPU store would stay empty."""
+    monkeypatch.setenv("FASTDECODE_CPU_BLOCKS", "4")
+    _real_impl()
+    with pytest.raises(NotImplementedError, match="layers.0.attn"):
+        _real_impl(kv_sharing_target_layer_name="layers.0.attn")
+
+
+def test_impl_allows_kv_sharing_when_not_enabled(monkeypatch):
+    monkeypatch.delenv("FASTDECODE_CPU_BLOCKS", raising=False)
+    monkeypatch.delenv("FASTDECODE_CPU_KV_GB", raising=False)
+    impl = _real_impl(kv_sharing_target_layer_name="layers.0.attn")
+    assert impl.kv_sharing_target_layer_name == "layers.0.attn"
+
+
 @pytest.mark.parametrize("with_cpu_seq_lens", [True, False])
 def test_builder_build_then_forward(monkeypatch, with_cpu_seq_lens):
     """FastDecodeMetadataBuilder.build on a real CommonAttentionMetadata with

@@ -69,9 +69,10 @@ def validate_kv_cache_config(kv_cache_config) -> None:
 
     groups = kv_cache_config.kv_cache_groups
     if len(groups) != 1:
+        managers = ", ".join(group.manager_cls.__name__ for group in groups)
         raise NotImplementedError(
             f"FastDecode supports models with a single KV cache group, got {len(groups)} "
-            "(hybrid / sliding-window / MLA models are out of scope)."
+            f"({managers}). Hybrid / sliding-window / MLA models are out of scope."
         )
     # Exact type: sliding-window, sink and HiSparse managers subclass this one.
     if groups[0].manager_cls is not FullAttentionManager:

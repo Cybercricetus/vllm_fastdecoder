@@ -83,6 +83,24 @@ def _apply_capacity_check_patch() -> None:
     kv_cache_planning._check_enough_kv_cache_memory = check
 
 
+def _check_attention_backend(attention_config) -> None:
+    """Only our backend may see block ids >= G: any other one would use them to
+    index the GPU cache, which has G blocks."""
+    from vllm.v1.attention.backends.registry import AttentionBackendEnum
+
+    backend, per_kind = attention_config.backend, attention_config.backend_per_kind
+    if backend is AttentionBackendEnum.CUSTOM and not per_kind:
+        return
+    found = "None (automatic selection)" if backend is None else backend.name
+    if per_kind:
+        overrides = ", ".join(f"{kind}={b.name}" for kind, b in per_kind.items())
+        found += f" with backend_per_kind {overrides}"
+    raise ValueError(
+        "FastDecode prototype requires: --attention-backend CUSTOM without "
+        f"backend_per_kind overrides. Found: {found}."
+    )
+
+
 # Patch: G + C blocks for the scheduler, with a fixed G.
 # Why: the workers allocate G GPU blocks; the scheduler has to be told G + C.
 #   C is added to a copy of the config, so G must be final by then: the
@@ -100,6 +118,8 @@ def apply_engine_core_patch() -> None:
 
     @functools.wraps(orig)
     def _initialize_kv_caches(self, vllm_config):
+        if config.enabled():
+            _check_attention_backend(vllm_config.attention_config)
         if vllm_config.cache_config.enable_extensible_kv_cache:
             self.model_executor.disable_extensible_kv_cache(
                 "FastDecode places its CPU blocks after a fixed number of GPU blocks"
@@ -130,6 +150,9 @@ def apply_engine_core_patch() -> None:
                 # the verifier assumes one batch per step and is skipped in
                 # split steps, so its write table would go stale
                 problems.append("FASTDECODE_VERIFY unset (FASTDECODE_SR=1)")
+            if vllm_config.model_config.is_moe:
+                # vLLM asserts supports_dbo() in the first split step
+                problems.append("no mixture-of-experts model (FASTDECODE_SR=1)")
         if problems:
             raise ValueError(
                 "FastDecode prototype requires: " + "; ".join(problems)

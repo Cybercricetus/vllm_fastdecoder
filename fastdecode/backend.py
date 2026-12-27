@@ -222,6 +222,12 @@ class FastDecodeImpl(FlashAttentionImpl):
             raise NotImplementedError("FastDecode: quantized KV cache is not supported")
         if self.dcp_world_size > 1:
             raise NotImplementedError("FastDecode: DCP is not supported")
+        if config.enabled() and self.kv_sharing_target_layer_name is not None:
+            # The CPU store is per layer, and this layer never writes its own.
+            raise NotImplementedError(
+                "FastDecode: KV sharing between layers is not supported "
+                f"(this layer reads the KV of {self.kv_sharing_target_layer_name})"
+            )
 
     def forward(
         self,

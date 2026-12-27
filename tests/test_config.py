@@ -95,9 +95,11 @@ def test_refuses_mixed_layers():
         config.validate_kv_cache_config(cfg(group))
 
 
-def test_refuses_two_groups():
-    with pytest.raises(NotImplementedError, match="single KV cache group"):
-        config.validate_kv_cache_config(cfg(full_attention_group(), full_attention_group()))
+def test_refuses_several_groups_and_names_them():
+    groups = full_attention_group(), sliding_window_group()
+    with pytest.raises(NotImplementedError, match="single KV cache group, got 2 "
+                                                  r"\(FullAttentionManager, SlidingWindowManager\)"):
+        config.validate_kv_cache_config(cfg(*groups))
 
 
 @pytest.mark.parametrize("blocks,gb,expected", [

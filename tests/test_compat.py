@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 import vllm
+from vllm.config import AttentionConfig, ModelConfig
 from vllm.v1.core import kv_cache_planning
 from vllm.v1.core.block_pool import BlockPool
 from vllm.v1.core.kv_cache_utils import FreeKVCacheBlockQueue
@@ -25,7 +26,7 @@ from test_config import cfg, full_attention_group
 def _clean(monkeypatch):
     """Start without FastDecode settings; undo every patch a test applies."""
     for name in (config.ENV_CPU_BLOCKS, config.ENV_CPU_KV_GB, config.ENV_SR,
-                 "FASTDECODE_ALLOW_UNTESTED_VLLM"):
+                 "FASTDECODE_ALLOW_UNTESTED_VLLM", "FASTDECODE_VERIFY"):
         monkeypatch.delenv(name, raising=False)
     for obj, name in [
         (EngineCore, "_initialize_kv_caches"), (FreeKVCacheBlockQueue, "prepend_n"),
@@ -34,13 +35,23 @@ def _clean(monkeypatch):
         monkeypatch.setattr(obj, name, getattr(obj, name))
 
 
-def _engine_vllm_config(extensible=False):
+def _model_config(num_experts=0):
+    """A real ModelConfig, so that is_moe is vLLM's own property."""
+    mc = ModelConfig.__new__(ModelConfig)
+    mc.model_arch_config = SimpleNamespace(num_experts=num_experts)
+    mc.enforce_eager = True
+    return mc
+
+
+def _engine_vllm_config(extensible=False, num_experts=0, **attention):
     return SimpleNamespace(
+        attention_config=AttentionConfig(**({"backend": "CUSTOM"} | attention)),
+        model_config=_model_config(num_experts),
         scheduler_config=SimpleNamespace(enable_chunked_prefill=False),
         cache_config=SimpleNamespace(enable_prefix_caching=False,
                                      enable_extensible_kv_cache=extensible),
         speculative_config=None,
-        parallel_config=SimpleNamespace(world_size=1),
+        parallel_config=SimpleNamespace(world_size=1, enable_dbo=True),
     )
 
 
@@ -108,6 +119,66 @@ def test_extensible_cache_is_turned_off_first(monkeypatch, extensible):
     EngineCore._initialize_kv_caches(core, _engine_vllm_config(extensible))
     reason = "FastDecode places its CPU blocks after a fixed number of GPU blocks"
     assert calls == ([reason, "init"] if extensible else ["init"])
+
+
+def _patched_init(monkeypatch):
+    """Install the patch over a stub of vLLM's method; returns the stub's calls."""
+    calls = []
+
+    def init(self, vc):
+        calls.append("init")
+        return cfg(full_attention_group())
+
+    monkeypatch.setattr(EngineCore, "_initialize_kv_caches", init)
+    engine_core.apply_engine_core_patch()
+    return calls
+
+
+@pytest.mark.parametrize("attention,found", [
+    (dict(backend=None), "None"),
+    (dict(backend="FLASH_ATTN"), "FLASH_ATTN"),
+    (dict(backend_per_kind={"full_attention": "FLASH_ATTN"}), "full_attention.*FLASH_ATTN"),
+])
+def test_refuses_other_attention_backends_before_profiling(monkeypatch, attention, found):
+    """Stock attention would index the GPU cache with block ids >= G."""
+    monkeypatch.setenv("FASTDECODE_CPU_BLOCKS", "4")
+    calls = _patched_init(monkeypatch)
+    vc = _engine_vllm_config(extensible=True, **attention)
+    core = SimpleNamespace(model_executor=SimpleNamespace(
+        disable_extensible_kv_cache=lambda reason: calls.append(reason)))
+    with pytest.raises(ValueError, match=f"--attention-backend CUSTOM.*{found}"):
+        EngineCore._initialize_kv_caches(core, vc)
+    assert calls == []
+
+
+def test_accepts_the_custom_backend(monkeypatch):
+    monkeypatch.setenv("FASTDECODE_CPU_BLOCKS", "4")
+    calls = _patched_init(monkeypatch)
+    out = EngineCore._initialize_kv_caches(None, _engine_vllm_config())
+    assert calls == ["init"] and out.num_blocks == 104
+
+
+def test_any_attention_backend_without_a_cpu_tier(monkeypatch):
+    calls = _patched_init(monkeypatch)
+    out = EngineCore._initialize_kv_caches(None, _engine_vllm_config(backend="FLASH_ATTN"))
+    assert calls == ["init"] and out.num_blocks == 100
+
+
+def test_pipeline_refuses_moe(monkeypatch):
+    """vLLM asserts supports_dbo() in the first split step of an MoE model."""
+    monkeypatch.setenv("FASTDECODE_CPU_BLOCKS", "4")
+    monkeypatch.setenv("FASTDECODE_SR", "1")
+    _patched_init(monkeypatch)
+    assert EngineCore._initialize_kv_caches(None, _engine_vllm_config()).num_blocks == 104
+    with pytest.raises(ValueError, match="mixture-of-experts"):
+        EngineCore._initialize_kv_caches(None, _engine_vllm_config(num_experts=8))
+
+
+def test_moe_is_accepted_without_the_pipeline(monkeypatch):
+    monkeypatch.setenv("FASTDECODE_CPU_BLOCKS", "4")
+    _patched_init(monkeypatch)
+    out = EngineCore._initialize_kv_caches(None, _engine_vllm_config(num_experts=8))
+    assert out.num_blocks == 104
 
 
 def test_block_pool_hands_out_gpu_blocks_first(monkeypatch):
