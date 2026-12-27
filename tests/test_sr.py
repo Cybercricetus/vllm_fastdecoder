@@ -220,7 +220,9 @@ def test_patches_are_installed_by_the_worker_not_at_plugin_load(monkeypatch):
     monkeypatch.setattr(FlashAttentionMetadataBuilder, "__init__", lambda self, *a: None)
     fastdecode.register()
     assert calls == []
-    backend.FastDecodeMetadataBuilder(None, [], None, "cpu")
+    spec = SimpleNamespace(block_size=16)
+    vllm_config = SimpleNamespace(cache_config=SimpleNamespace(block_size=16))
+    backend.FastDecodeMetadataBuilder(spec, [], vllm_config, "cpu")
     assert calls == [1]
 
 

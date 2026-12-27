@@ -353,13 +353,68 @@ def test_ensure_store_refuses_a_second_set_of_layers(monkeypatch):
     assert state.STORE.num_gpu_blocks == 60 and set(state.STORE.k) == {"c"}
 
 
+def _real_builder(spec, cache_block_size=None):
+    """A FastDecodeMetadataBuilder made by its real constructor (and the
+    parent's) on CPU, from only what those read of the vllm_config."""
+    cudagraph_mode = SimpleNamespace(has_full_cudagraphs=lambda: False)
+    vllm_config = SimpleNamespace(
+        model_config=SimpleNamespace(
+            get_num_attention_heads=lambda parallel_config: 8,
+            rswa_window=None,
+            is_mm_prefix_lm=False,
+        ),
+        parallel_config=SimpleNamespace(cp_kv_cache_interleave_size=1),
+        cache_config=SimpleNamespace(
+            block_size=cache_block_size or spec.block_size, num_gpu_blocks=50
+        ),
+        compilation_config=SimpleNamespace(
+            static_forward_context={},  # no registered layers
+            cudagraph_mode=cudagraph_mode,
+            max_cudagraph_capture_size=None,
+        ),
+        attention_config=SimpleNamespace(),
+        kernel_config=SimpleNamespace(enable_jit_warmup=False),
+    )
+    return backend.FastDecodeMetadataBuilder(
+        spec, ["l0"], vllm_config, torch.device("cpu")
+    )
+
+
+def test_builder_refuses_smaller_kernel_blocks(monkeypatch):
+    """vLLM passes the builder a spec with the kernel block size. The CPU tier
+    is sized from that spec, so it must equal the engine's KV block size."""
+    from vllm.v1.kv_cache_interface import AttentionSpec
+
+    monkeypatch.setenv("FASTDECODE_CPU_BLOCKS", "4")
+    monkeypatch.setattr(cpu_ops, "load_ext", lambda: SimpleNamespace(has_avx2=lambda: True, get_num_threads=lambda: 1))
+    monkeypatch.setattr(state, "STORE", None)
+    spec = AttentionSpec(block_size=16, num_kv_heads=4, head_size=64, dtype=torch.float16)
+    with pytest.raises(NotImplementedError, match=r"kernel block size.*16.*64"):
+        _real_builder(spec, cache_block_size=64)
+    assert state.STORE is None
+
+
+def test_builder_ignores_block_sizes_when_not_enabled(monkeypatch):
+    from vllm.v1.kv_cache_interface import AttentionSpec
+
+    monkeypatch.delenv("FASTDECODE_CPU_BLOCKS", raising=False)
+    monkeypatch.delenv("FASTDECODE_CPU_KV_GB", raising=False)
+    monkeypatch.setattr(state, "STORE", None)
+    spec = AttentionSpec(block_size=16, num_kv_heads=4, head_size=64, dtype=torch.float16)
+    assert _real_builder(spec, cache_block_size=64).block_size == 16
+    assert state.STORE is None
+
+
 @pytest.mark.parametrize("with_cpu_seq_lens", [True, False])
 def test_builder_build_then_forward(monkeypatch, with_cpu_seq_lens):
     """FastDecodeMetadataBuilder.build on a real CommonAttentionMetadata with
     runner-style padding (extra block-table columns, padded slot mapping)."""
     from vllm.v1.attention.backend import CommonAttentionMetadata
     from vllm.v1.attention.backends.flash_attn import FlashAttentionMetadataBuilder
+    from vllm.v1.kv_cache_interface import AttentionSpec
 
+    monkeypatch.delenv("FASTDECODE_CPU_BLOCKS", raising=False)
+    monkeypatch.delenv("FASTDECODE_CPU_KV_GB", raising=False)
     monkeypatch.setattr(FlashAttentionMetadataBuilder, "build",
                         lambda self, cpl, cm, fast_build=False: SimpleNamespace())
     G, C, H, KVH, D, dtype = 10, 20, 8, 2, 64, torch.float16
@@ -380,9 +435,8 @@ def test_builder_build_then_forward(monkeypatch, with_cpu_seq_lens):
         slot_mapping=slot_pad,
         seq_lens_cpu_upper_bound=sc.seq_lens if with_cpu_seq_lens else None,
     )
-    b = backend.FastDecodeMetadataBuilder.__new__(backend.FastDecodeMetadataBuilder)
-    b.kernel_block_size, b.device, b._acc = None, "cpu", [0] * 5
-    md = b.build(0, cm)
+    spec = AttentionSpec(block_size=BS, num_kv_heads=KVH, head_size=D, dtype=dtype)
+    md = _real_builder(spec).build(0, cm)
     assert isinstance(md.fd_plan, plan.DevicePlan)
 
     impl = _impl(H, KVH, D, sc.scale)
