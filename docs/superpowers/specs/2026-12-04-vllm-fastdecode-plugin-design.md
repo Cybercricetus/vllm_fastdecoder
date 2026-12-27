@@ -1,6 +1,6 @@
 # vllm-fastdecode: design
 
-*Status: draft v6, 2026-12-27. Phase 0 is done and the decision is GO ([results](../../phase0-results.md)). Builds on the existing proof of concept (PoC). Test hardware is AWS (§4). The open questions in §13 are postponed.*
+*Status: draft v6, 2026-12-27. Phase 0 is done and the decision is GO ([results](../../phase0-results.md)). Phase 1, the port to vLLM 0.36, meets its exit criteria ([results](../../phase1-results.md)). Builds on the existing proof of concept (PoC). Test hardware is AWS (§4). The open questions in §13 are postponed.*
 
 **Related documents**
 - [Feasibility study](../../fastdecode-vllm-feasibility.md): paper summary, vLLM's extension points with code references, rough performance estimates, risks. It was written before the PoC was read. Its architecture (§5) and plan (§7) assume all KV lives on the CPU; where it differs from this document, this document wins.
@@ -77,6 +77,11 @@
 - With realistic GPU KV, the PoC gains 1.33× on vicuna-7b and 1.63× on Qwen3-8B (GQA). The pipeline gains 1.55× and 1.30×.
 - The pipeline is slower than the plain PoC when most KV is on the GPU (Qwen3-8B, 5 GiB), so splitting must be conditional (§7.1).
 - Still open: long-context output parity, a stronger stock baseline, and real workloads.
+
+**Measured in Phase 1** (same machine type, vLLM 0.36.0; [full results](../../phase1-results.md)).
+- Speedups match Phase 0 within 10%: 4.8× (PoC) and 5.6× (pipeline) on vicuna-7b at 1 GiB, 1.61× and 1.30× on Qwen3-8B at 5 GiB.
+- Token parity has no failures at block sizes 16 and 64.
+- At vLLM's new default block size of 64, the PoC gains 1.68× on Qwen3-8B; the pipeline is unchanged.
 
 ## 3. Goals, non-goals, anti-goals
 
