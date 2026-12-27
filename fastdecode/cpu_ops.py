@@ -28,7 +28,7 @@ def load_ext(verbose: bool = False):
         from torch.utils.cpp_extension import load
 
         src = Path(__file__).resolve().parent / "csrc" / "cpu_attn.cpp"
-        cflags = ["-O3", "-fopenmp", "-std=c++17"]
+        cflags = ["-O3", "-fopenmp", "-std=c++20"]
         march = os.environ.get("FASTDECODE_MARCH", "native")
         if march:
             cflags.append(f"-march={march}")

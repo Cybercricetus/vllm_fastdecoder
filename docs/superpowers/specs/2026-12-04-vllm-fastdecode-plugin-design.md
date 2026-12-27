@@ -1,6 +1,6 @@
 # vllm-fastdecode: design
 
-*Status: draft v5, 2026-12-27. Phase 0 is done and the decision is GO ([results](../../phase0-results.md)). Builds on the existing proof of concept (PoC). Test hardware is AWS (§4). The open questions in §13 are postponed.*
+*Status: draft v6, 2026-12-27. Phase 0 is done and the decision is GO ([results](../../phase0-results.md)). Phase 1, the port to vLLM 0.36, meets its exit criteria ([results](../../phase1-results.md)). Builds on the existing proof of concept (PoC). Test hardware is AWS (§4). The open questions in §13 are postponed.*
 
 **Related documents**
 - [Feasibility study](../../fastdecode-vllm-feasibility.md): paper summary, vLLM's extension points with code references, rough performance estimates, risks. It was written before the PoC was read. Its architecture (§5) and plan (§7) assume all KV lives on the CPU; where it differs from this document, this document wins.
@@ -29,7 +29,7 @@
 - A PoC by the project owner and a collaborator already shows a significant speedup on vLLM 0.31.0. Phase 0 reproduced it on AWS (§2).
 
 **Success means:**
-1. It installs on stock vLLM 0.34.x and serves supported models correctly.
+1. It installs on stock vLLM 0.36.x and serves supported models correctly.
 2. Using the PoC's statistical method, it beats the strongest stock vLLM configuration on realistic hardware and workloads, including models with grouped-query attention (GQA). A calibrated performance model predicts where it wins and where it loses.
 3. vLLM maintainers respond positively to an RFC, ideally adopting the repo into `vllm-project`, and at least one generic hook lands in vLLM core.
 4. It is eventually validated on cloud GPUs paired with CPU clusters. This is the project owner's requirement.
@@ -78,13 +78,18 @@
 - The pipeline is slower than the plain PoC when most KV is on the GPU (Qwen3-8B, 5 GiB), so splitting must be conditional (§7.1).
 - Still open: long-context output parity, a stronger stock baseline, and real workloads.
 
+**Measured in Phase 1** (same machine type, vLLM 0.36.0; [full results](../../phase1-results.md)).
+- Speedups match Phase 0 within 10%: 4.8× (PoC) and 5.6× (pipeline) on vicuna-7b at 1 GiB, 1.61× and 1.30× on Qwen3-8B at 5 GiB.
+- Token parity has no failures at block sizes 16 and 64.
+- At vLLM's new default block size of 64, the PoC gains 1.68× on Qwen3-8B; the pipeline is unchanged.
+
 ## 3. Goals, non-goals, anti-goals
 
 **Goals**
 
 | # | Goal |
 |---|---|
-| G1 | Works with unmodified vLLM 0.34.x (ported from 0.31.0). |
+| G1 | Works with unmodified vLLM 0.36.x (ported from 0.31.0). |
 | G2 | Tiered KV: GPU first, CPU tier for overflow, attention over the CPU tier on CPU cores. The paper's placement is just a configuration (a tiny GPU tier). |
 | G3 | Output parity with stock vLLM by the PoC's criteria (§8). |
 | G4 | The Figure 5 pipeline from PR #1, validated and made robust. |
@@ -110,19 +115,20 @@
 
 ## 4. Constraints
 
-**vLLM version.** The target is `0.34.*`. In that release, Model Runner V2 is the only GPU model runner.
+**vLLM version.** The target is `0.36.*`. In that release, Model Runner V2 is the only GPU model runner.
 
-**What the port has to change.** Checked against the v0.34.0 tag:
+**What the port has to change.** Checked against the v0.36.0 tag:
 
-| What the PoC relies on in 0.31.0 | In 0.34.0 | Port action |
+| What the PoC relies on in 0.31.0 | In 0.36.0 | Port action |
 |---|---|---|
-| `kv_cache_utils._check_enough_kv_cache_memory` and `_pool_bytes_per_block` | Gone | Rewrite the capacity-check patch against 0.34's check. |
+| `kv_cache_utils._check_enough_kv_cache_memory` and `_pool_bytes_per_block` | Moved to `vllm.v1.core.kv_cache_planning` | Apply the capacity-check patch there, with the new signature. |
 | `vllm.utils.torch_utils.is_quantized_kv_cache` | Moved to `vllm.v1.kv_cache_interface` | Update the import. |
 | `vllm_config.use_v2_model_runner` and `VLLM_USE_V2_MODEL_RUNNER` | Gone, since V2 is the only runner | Drop the check. |
 | The GPU block count is fixed once `_initialize_kv_caches` returns | The extensible KV cache, on by default on CUDA, settles the GPU block count only after warmup | Turn it off (`--no-enable-extensible-kv-cache`) or adapt the tier boundary. The PoC's ID-based split assumes G never changes. |
 | Everything else it touches: `_initialize_kv_caches`, `FreeKVCacheBlockQueue.prepend_n`/`append_n`, `KVCacheConfig.num_blocks`, the FlashAttention backend classes and helpers, the three DBO functions | Still present | Re-verify behavior, not just names. |
+| The CPU kernel compiles as C++17 | torch 2.14 headers reject C++17, so it does not build | Compile as C++20. |
 
-**Micro-batching on one GPU.** v0.34.0 still builds the micro-batch runner only when data parallelism is above 1, so PR #1's patches remain necessary. vLLM `main` has since added a single-rank split, but only for tensor-parallel setups, which need two or more GPUs.
+**Micro-batching on one GPU.** v0.36.0 splits a step on a single data-parallel rank only for tensor-parallel setups, which need two or more GPUs, so PR #1's patches remain necessary. One fewer is needed: 0.36 builds the forward contexts correctly on one GPU.
 
 **CUDA graphs.** The backend runs attention outside CUDA graphs (piecewise mode). The pipelined mode needs fully eager execution.
 
@@ -144,7 +150,7 @@
 
 ## 5. Approach (decided)
 
-- **Build on the PoC, in its repo.** Port it to vLLM 0.34 on the branch `port-vllm-0.34`, keeping `master` and `feat/sr-split` as the 0.31 reference. *(Project owner.)*
+- **Build on the PoC, in its repo.** Port it to vLLM 0.36 on the branch `port-vllm-0.36`, keeping `master` and `feat/sr-split` as the 0.31 reference. *(Project owner.)*
 - **A general plugin, not a platform plugin.** *(Project owner.)*
 - **Tiered KV, as in the PoC.** This replaces the earlier draft's all-KV-on-CPU design. *(My call.)*
   - It can't do worse than stock vLLM until the batch spills.
@@ -164,13 +170,13 @@
 
 | Module | Role | Port work |
 |---|---|---|
-| `fastdecode/__init__.py` | Entry point; registers the backend; applies patches when enabled | Register a named backend (`FASTDECODE`) instead of `CUSTOM` *(my call)* |
-| `fastdecode/patches.py` | G + C blocks for the scheduler, GPU-first free queue, capacity check | Rewrite the capacity check; handle the extensible KV cache; add compat headers |
+| `fastdecode/__init__.py` | Entry point; registers the backend; applies patches when enabled | Keep `CUSTOM`: a backend name added at run time cannot be unpickled in vLLM's spawned processes *(my call)* |
+| `fastdecode/patches.py` | G + C blocks for the scheduler, GPU-first free queue, capacity check | Move the capacity-check patch to `kv_cache_planning`; handle the extensible KV cache; add compat headers |
 | `fastdecode/state.py` | CPU tier and pinned staging buffers (one set per micro-batch) | None expected |
 | `fastdecode/plan.py` | Per-step P/S/F plan | Add continuation chunks (§7.2) |
 | `fastdecode/backend.py` | FlashAttention subclass: split, CPU part, merge | Update imports; re-check FlashAttention internals |
-| `fastdecode/cpu_ops.py`, `csrc/cpu_attn.cpp` | CPU kernel, compiled on first use | None expected |
-| `fastdecode/sr.py` (PR #1) | Micro-batching patches; CPU part on a worker thread | Port the five patches to 0.34's V2 runner (§7.1) |
+| `fastdecode/cpu_ops.py`, `csrc/cpu_attn.cpp` | CPU kernel, compiled on first use | Compile as C++20 |
+| `fastdecode/sr.py` (PR #1) | Micro-batching patches; CPU part on a worker thread | Port four of the five patches to 0.36's V2 runner (§7.1) |
 | `fastdecode/verify.py` | Online self-check | None expected |
 | `fastdecode/compat/` *(new)* | All patches of vLLM internals, each with its reason, pinned upstream reference and removal plan; a startup check for supported vLLM versions | New |
 | `fastdecode/scheduler.py` *(new, Phase 3)* | Load-aware admission (§7.4) | New |
@@ -195,11 +201,11 @@ This is the AFD plugin's convention. The plugin refuses to start on an untested 
 
 ### 6.4 Configuration
 
-Keep the PoC's environment variables for now; they reach every vLLM process without extra wiring. Moving to `--additional-config` is left to the builder. Example for 0.34, unpipelined:
+Keep the PoC's environment variables for now; they reach every vLLM process without extra wiring. Moving to `--additional-config` is left to the builder. Example for 0.36, unpipelined:
 
 ```bash
 FASTDECODE_CPU_KV_GB=64 FASTDECODE_CPU_THREADS=24 \
-vllm serve <model> --attention-backend FASTDECODE \
+vllm serve <model> --attention-backend CUSTOM \
   --no-enable-extensible-kv-cache \
   --no-enable-prefix-caching --no-enable-chunked-prefill
 ```
@@ -210,7 +216,7 @@ vllm serve <model> --attention-backend FASTDECODE \
 
 PR #1's original limitations are fixed on 0.31 (§2). What remains:
 - Split a step only when the estimated CPU time exceeds the extra GPU cost of running two half-batches. In Phase 0 an unconditional split was 20% slower on Qwen3-8B with 5 GiB of GPU KV.
-- Port its five patches to 0.34; `tests/test_sr.py` must pass there too.
+- Port four of its five patches to 0.36; `tests/test_sr.py` must pass there too.
 - Check that the CPU-work split still balances when requests have very uneven CPU-tier lengths. If it doesn't, weigh requests by tokens on the CPU rather than blocks.
 
 ### 7.2 Chunked prefill and prefix caching
@@ -245,7 +251,7 @@ A remote implementation can replace that function, with one CPU tier per node.
 
 ## 8. Evaluation
 
-Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. On top of it *(my calls)*:
+Use the PoC's method (§2) unchanged, extended to vLLM 0.36 and to GQA models. On top of it *(my calls)*:
 - **Natural GPU KV for headline comparisons.** Stock vLLM gets all the GPU memory it would use on its own. Shrinking the GPU tier with `--gpu-kv-gib` is only for controlled experiments.
 - **Matched precision.** Both sides use the same weight and KV precision. Low-bit KV caches, FP8 weights and speculative decoding are reported for context but don't count toward the go/no-go.
 - **Models:** vicuna-7b (the PoC's reference), plus Llama-3.1-8B-Instruct and Qwen3-8B (both GQA).
@@ -268,12 +274,12 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 - Calibrate the performance model.
 - **Go/no-go:** the speedup reproduces on AWS g6. If it doesn't, the project owner decides what happens next.
 
-**Phase 1: port to 0.34** (about 1–2 weeks)
-- The changes in §4's table, `compat/` with its version check, and the named backend.
-- **Exit:** the PoC's tests, the GPU self-test and token parity all pass on 0.34. Benchmark results match the 0.31 numbers within noise, or the difference is explained.
+**Phase 1: port to 0.36** (about 1–2 weeks)
+- The changes in §4's table, `compat/` with its version check, and the C++20 build.
+- **Exit:** the PoC's tests, the GPU self-test and token parity all pass on 0.36. Benchmark results match the 0.31 numbers within noise, or the difference is explained.
 
 **Phase 2: complete and fast** (about 3–5 weeks)
-- The pipeline on 0.34 (§7.1).
+- The pipeline on 0.36 (§7.1).
 - Chunked prefill and prefix caching (§7.2).
 - NUMA-aware thread pinning.
 - GQA models and the headline benchmark.
@@ -303,7 +309,7 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 
 ## 11. Left to the builder
 
-- **Port details:** the exact rewrite of the capacity check for 0.34, and whether to turn off or adapt to the extensible KV cache.
+- **Port details:** the exact form of the capacity-check patch for 0.36, and whether to turn off or adapt to the extensible KV cache.
 - **Configuration:** environment variables versus `--additional-config`.
 - **Tuning:** kernel threading details, the micro-batch split heuristic, the admission limit, metric names.
 - **Chunked prefill:** the detailed design of §7.2, within the math stated there.
@@ -311,7 +317,7 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 ## 12. Decisions made
 
 **Made by the project owner**
-- Build on the PoC in its repo, on the branch `port-vllm-0.34`.
+- Build on the PoC in its repo, on the branch `port-vllm-0.36`.
 - A general plugin, not a platform plugin.
 - Eventually test on cloud GPUs paired with CPU clusters.
 - Test on AWS.
@@ -321,7 +327,7 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 - **Architecture and code:**
   - tiered KV instead of all KV on the CPU;
   - keep the PoC's CPU kernel and vendor vLLM's later;
-  - a named backend instead of `CUSTOM`.
+  - keep the backend name `CUSTOM`.
 - **Sequencing:**
   - validate PR #1 on 0.31 before the port;
   - AWS instances: g6 for development and Phase 0; g6.16xlarge and g7.8xlarge for benchmarks (§4);

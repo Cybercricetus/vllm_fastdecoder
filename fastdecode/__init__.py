@@ -21,7 +21,11 @@ def register() -> None:
 
     register_backend(AttentionBackendEnum.CUSTOM, BACKEND_CLASS)
     if config.enabled():
-        from fastdecode.patches import apply_engine_core_patch
+        import vllm
 
+        from fastdecode.compat import check_vllm_version
+        from fastdecode.compat.engine_core import apply_engine_core_patch
+
+        check_vllm_version(vllm.__version__)  # raising here stops vLLM
         apply_engine_core_patch()
         logging.getLogger("fastdecode").info("FastDecode plugin active")

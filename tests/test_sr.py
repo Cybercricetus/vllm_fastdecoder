@@ -1,4 +1,4 @@
-"""CPU-only tests of the S/R pipeline (fastdecode/sr.py).
+"""CPU-only tests of the S/R pipeline (fastdecode/sr.py, fastdecode/compat/ubatch.py).
 
 They run vLLM's real UBatchRunner threads and handoff protocol; only the CUDA
 streams and the attention kernels are replaced.
@@ -18,6 +18,7 @@ import torch
 
 import fastdecode
 from fastdecode import backend, plan, sr, state
+from fastdecode.compat import ubatch as compat_ubatch
 from test_plan_and_forward import BS, REQS, _cpu_mode, _impl, _scenario  # noqa: F401
 
 import vllm.v1.worker.gpu.model_runner as mr
@@ -38,13 +39,25 @@ def patched(monkeypatch):
                         lambda self, so, dummy_run: (None if dummy_run else so, 1))
     for obj, name in [
         (mr, "maybe_build_ubatch_runner"), (mr, "dispatch_cg_and_sync_dp"),
-        (uu, "create_ubatch_slices"), (uu.UBatchRunner, "_make_forward_contexts"),
-        (BlockTables, "append_block_ids"), (ubatching.UBatchContext, "__exit__"),
+        (uu, "create_ubatch_slices"), (BlockTables, "append_block_ids"),
+        (ubatching.UBatchContext, "__exit__"),
     ]:
         monkeypatch.setattr(obj, name, getattr(obj, name))
     monkeypatch.setattr(sr, "_STEPS", [0, 0])
-    sr.apply_worker_patches()
+    compat_ubatch.apply_worker_patches()
     state.STORE = SimpleNamespace(num_gpu_blocks=G)
+
+
+def _parallel_config(**kw):
+    """What vLLM resolves --enable-dbo to on one GPU."""
+    return SimpleNamespace(**dict(
+        use_ubatching=True, num_ubatches=2, data_parallel_size=1,
+        dbo_schedule="dispatch-combine-overlap", dbo_decode_token_threshold=2) | kw)
+
+
+def vc(**kw):
+    return SimpleNamespace(parallel_config=_parallel_config(**kw),
+                           model_config=SimpleNamespace(dtype=torch.float32))
 
 
 # ----------------------------------------------------------------------------
@@ -74,6 +87,14 @@ def _block_tables(n_rows=8):
     return bt
 
 
+def tables_with_cpu_blocks(cpu_blocks):
+    """Row i holds one GPU block and cpu_blocks[i] CPU blocks."""
+    bt = _block_tables()
+    for row, n in enumerate(cpu_blocks):
+        bt.append_block_ids(row, ([row, *range(G, G + n)],), overwrite=True)
+    return bt
+
+
 def _step(bt, rows, dummy_run=False, threshold=2, **kw):
     """gather -> dispatch, as GPUModelRunner.execute_model calls them."""
     runner = SimpleNamespace(block_tables=bt)
@@ -82,17 +103,20 @@ def _step(bt, rows, dummy_run=False, threshold=2, **kw):
     n = len(rows)
     manager = SimpleNamespace(
         dispatch=lambda nr, nt, *a, **k: BatchExecutionDescriptor(CUDAGraphMode.NONE, nt, nr))
-    pc = SimpleNamespace(use_ubatching=True, num_ubatches=2,
-                         dbo_decode_token_threshold=threshold)
-    args = dict(parallel_config=pc, allow_ubatching=True, uniform_decode=True) | kw
+    pc = _parallel_config(dbo_decode_token_threshold=threshold)
+    args = dict(parallel_config=pc, allow_ubatching=True, uniform_decode=True,
+                allow_skip_drafts=False) | kw
     desc, _ = mr.dispatch_cg_and_sync_dp(manager, n, n, 1, 1, 0, **args)
     return desc
 
 
+def _batch(n):
+    return SimpleNamespace(num_scheduled_tokens=np.ones(n, dtype=np.int32), num_reqs=n,
+                           num_tokens_after_padding=n, num_reqs_after_padding=n)
+
+
 def _slices(n):
-    batch = SimpleNamespace(num_scheduled_tokens=np.ones(n, dtype=np.int32), num_reqs=n,
-                            num_tokens_after_padding=n, num_reqs_after_padding=n)
-    return uu.create_ubatch_slices(batch, 2)
+    return uu.create_ubatch_slices(_batch(n), 2)
 
 
 def test_step_is_split_by_cpu_blocks_of_the_scheduled_rows(patched):
@@ -107,6 +131,13 @@ def test_step_is_split_by_cpu_blocks_of_the_scheduled_rows(patched):
     assert _step(bt, [0, 1, 2, 3, 4, 5]).num_ubatches == 2
     assert _slices(6) == [UBatchSlice(slice(0, 5), slice(0, 5)),
                           UBatchSlice(slice(5, 6), slice(5, 6))]
+
+
+def test_slices_accept_the_uniform_token_count(patched):
+    _step(tables_with_cpu_blocks([0, 0, 0, 0, 4, 4]), range(6))
+    batch = _batch(6)
+    s = uu.create_ubatch_slices(batch, 2, 1)
+    assert [x.request_slice for x in s] == [slice(0, 5), slice(5, 6)]
 
 
 def test_step_without_cpu_work_is_not_split(patched):
@@ -161,25 +192,37 @@ def test_stats_count_a_split_step_once(patched, monkeypatch):
 
 
 # ----------------------------------------------------------------------------
-# Where the patches are installed
+# Which patches are installed, and where
 # ----------------------------------------------------------------------------
+
+
+def test_runner_is_built_on_one_gpu(patched, monkeypatch):
+    monkeypatch.setattr(uu, "UBatchRunner", lambda *a: "runner")
+    assert mr.maybe_build_ubatch_runner(vc(use_ubatching=True), *[None] * 5) == "runner"
+    assert mr.maybe_build_ubatch_runner(vc(use_ubatching=False), *[None] * 5) is None
+
+
+def test_only_the_patches_still_needed(patched):
+    assert not hasattr(uu.UBatchRunner._make_forward_contexts, "__wrapped__")
 
 
 def test_patches_are_installed_by_the_worker_not_at_plugin_load(monkeypatch):
     from vllm.v1.attention.backends.flash_attn import FlashAttentionMetadataBuilder
 
-    from fastdecode import patches
+    from fastdecode.compat import engine_core
 
     calls = []
     monkeypatch.setenv("FASTDECODE_CPU_KV_GB", "1")
     monkeypatch.setenv("FASTDECODE_SR", "1")
-    monkeypatch.setattr(patches, "apply_engine_core_patch", lambda: None)
-    monkeypatch.setattr(sr, "apply_worker_patches", lambda: calls.append(1))
+    monkeypatch.setattr(engine_core, "apply_engine_core_patch", lambda: None)
+    monkeypatch.setattr(compat_ubatch, "apply_worker_patches", lambda: calls.append(1))
     monkeypatch.setattr(state, "ensure_store", lambda *a: None)
     monkeypatch.setattr(FlashAttentionMetadataBuilder, "__init__", lambda self, *a: None)
     fastdecode.register()
     assert calls == []
-    backend.FastDecodeMetadataBuilder(None, [], None, "cpu")
+    spec = SimpleNamespace(block_size=16)
+    vllm_config = SimpleNamespace(cache_config=SimpleNamespace(block_size=16))
+    backend.FastDecodeMetadataBuilder(spec, [], vllm_config, "cpu")
     assert calls == [1]
 
 
@@ -206,6 +249,8 @@ def run_ubatches(patched, monkeypatch):
     monkeypatch.setattr(ubatching, "_THREAD_ID_TO_CONTEXT", {})
     monkeypatch.setattr(ubatching, "_CURRENT_CONTEXTS", [])
     runner = uu.UBatchRunner.__new__(uu.UBatchRunner)
+    runner.vllm_config = vc()
+    runner.parallel_config = runner.vllm_config.parallel_config
     runner.num_ubatches = 2
     runner.device = SimpleNamespace(index=0)
     runner.comm_stream = object()

@@ -6,8 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "vllm-fastdecode"
 version = "0.1.0"
 description = "FastDecode-style CPU KV tier + CPU attention for vLLM (prototype)"
-requires-python = ">=3.10"
-dependencies = ["vllm==0.31.0"]
+requires-python = ">=3.11,<3.15"
+dependencies = ["vllm>=0.36.0,<0.37"]
 
 [project.optional-dependencies]
 eval = ["datasets", "scipy", "numpy", "pandas", "pytest", "ninja"]
@@ -16,7 +16,7 @@ eval = ["datasets", "scipy", "numpy", "pandas", "pytest", "ninja"]
 fastdecode = "fastdecode:register"
 
 [tool.setuptools]
-packages = ["fastdecode"]
+packages = ["fastdecode", "fastdecode.compat"]
 
 [tool.setuptools.package-data]
 fastdecode = ["csrc/*.cpp"]

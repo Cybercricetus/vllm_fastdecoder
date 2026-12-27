@@ -1,0 +1,61 @@
+18:45:25 queue start
+18:45:25 BEGIN selftest-b16-kvh32
+18:45:36 OK    selftest-b16-kvh32
+18:45:41 BEGIN selftest-b16-kvh8
+18:45:52 OK    selftest-b16-kvh8
+18:45:57 BEGIN selftest-b64-kvh32
+18:46:11 OK    selftest-b64-kvh32
+18:46:16 BEGIN selftest-b64-kvh8
+18:46:27 OK    selftest-b64-kvh8
+18:46:32 BEGIN sr-smoke
+18:48:19 OK    sr-smoke
+            fastdecode_sr vs baseline_eager: exact 61/64, close 3, FAIL 0, median first divergence at token 12
+18:48:24 BEGIN defaults
+18:51:13 OK    defaults
+SAMPLE 0: ' The capital of France is Paris.\n\nThe number 0 is a digit in the decimal system that represents the absence of quantity or a null value. It is often used as a placeholder in calculations 
+SAMPLE 63: ' The capital of France is Paris.\n\nThe number 63 is a prime number, meaning it can only be divided by 1 and itself without leaving a remainder. It is also a Fibonacci number, which means 
+SAMPLE 127: ' The capital of France is Paris.\n\nThe number 127 is a prime number, which means it can only be divided by 1 and itself without leaving a remainder. It is also a Fermat prime, which mean
+DEFAULTS mention Paris: 128/128
+18:51:18 BEGIN parity-vicuna-b16
+18:57:42 OK    parity-vicuna-b16
+             baseline_alt vs baseline_eager: exact 122/128, close 6, FAIL 0, median first divergence at token 153
+         fastdecode_eager vs baseline_eager: exact 119/128, close 9, FAIL 0, median first divergence at token 79
+            fastdecode_sr vs baseline_eager: exact 119/128, close 9, FAIL 0, median first divergence at token 44
+         PASS: fastdecode_eager is within vLLM's own batch-variance noise.
+         PASS: fastdecode_sr is within vLLM's own batch-variance noise.
+18:57:47 BEGIN parity-qwen-b16
+19:06:21 OK    parity-qwen-b16
+             baseline_alt vs baseline_eager: exact 44/128, close 84, FAIL 0, median first divergence at token 79
+         fastdecode_eager vs baseline_eager: exact 41/128, close 87, FAIL 0, median first divergence at token 79
+            fastdecode_sr vs baseline_eager: exact 40/128, close 88, FAIL 0, median first divergence at token 79
+         PASS: fastdecode_eager is within vLLM's own batch-variance noise.
+         PASS: fastdecode_sr is within vLLM's own batch-variance noise.
+19:06:26 BEGIN parity-vicuna-b64
+19:13:19 OK    parity-vicuna-b64
+             baseline_alt vs baseline_eager: exact 123/128, close 5, FAIL 0, median first divergence at token 53
+         fastdecode_eager vs baseline_eager: exact 120/128, close 8, FAIL 0, median first divergence at token 44
+            fastdecode_sr vs baseline_eager: exact 120/128, close 8, FAIL 0, median first divergence at token 44
+         PASS: fastdecode_eager is within vLLM's own batch-variance noise.
+         PASS: fastdecode_sr is within vLLM's own batch-variance noise.
+19:13:24 BEGIN parity-qwen-b64
+19:20:10 OK    parity-qwen-b64
+             baseline_alt vs baseline_eager: exact 50/128, close 78, FAIL 0, median first divergence at token 88
+         fastdecode_eager vs baseline_eager: exact 42/128, close 86, FAIL 0, median first divergence at token 85
+            fastdecode_sr vs baseline_eager: exact 41/128, close 87, FAIL 0, median first divergence at token 79
+         PASS: fastdecode_eager is within vLLM's own batch-variance noise.
+         PASS: fastdecode_sr is within vLLM's own batch-variance noise.
+19:20:15 BEGIN parity-graphs-b64
+19:28:09 OK    parity-graphs-b64
+             baseline_alt vs baseline: exact 125/128, close 3, FAIL 0, median first divergence at token 37
+               fastdecode vs baseline: exact 124/128, close 4, FAIL 0, median first divergence at token 26
+         PASS: fastdecode is within vLLM's own batch-variance noise.
+19:28:14 parity done
+19:28:14 BEGIN natural
+19:59:49 OK    natural
+19:59:55 BEGIN natural-64
+20:31:02 OK    natural-64
+20:31:09 BEGIN control-031
+21:01:35 OK    control-031
+21:01:42 BEGIN tiered
+22:55:07 OK    tiered
+22:55:14 queue done

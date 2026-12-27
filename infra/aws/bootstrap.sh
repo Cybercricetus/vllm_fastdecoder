@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs ON the instance: build the vLLM 0.31.0 environment for one PoC tree and
+# Runs ON the instance: build the vLLM 0.36.0 environment for one PoC tree and
 # run its CPU tests.   bash ~/fd-tools/infra/aws/bootstrap.sh ~/fd-sr
 set -euo pipefail
 
@@ -7,7 +7,7 @@ TREE="${1:?usage: bootstrap.sh <tree_dir>}"
 TREE="$(cd "$TREE" && pwd)"
 [[ -f "$TREE/pyproject.toml" ]] || { echo "bootstrap: $TREE is not a PoC tree" >&2; exit 1; }
 
-# 1. The vLLM 0.31.0 wheel is built for CUDA 13, which needs driver >= 580.
+# 1. The vLLM 0.36.0 wheel is built for CUDA 13, which needs driver >= 580.
 drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)"
 if (( ${drv%%.*} < 580 )); then
   echo "driver $drv < 580: CUDA 13 wheels won't load; install cuda-compat-13-0 or a newer driver" >&2
@@ -35,7 +35,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # 4. One venv per tree, as the PoC README describes.
 uv venv -q --allow-existing -p 3.12 "$TREE/.venv"
-uv pip install -q --python "$TREE/.venv/bin/python" vllm==0.31.0 ninja datasets scipy pytest
+uv pip install -q --python "$TREE/.venv/bin/python" vllm==0.36.0 ninja datasets scipy pytest
 uv pip install -q --python "$TREE/.venv/bin/python" -e "$TREE" --no-deps
 # Activating the venv puts ninja on PATH (torch needs it to build the kernel) and
 # gives each tree its own build dir: both trees name the extension

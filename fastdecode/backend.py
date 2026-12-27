@@ -1,4 +1,4 @@
-"""FastDecode attention backend for vLLM v0.31 (FlashAttention + CPU KV tier).
+"""FastDecode attention backend for vLLM v0.36 (FlashAttention + CPU KV tier).
 
 Registered as AttentionBackendEnum.CUSTOM; select it with
 `--attention-backend CUSTOM` (or `LLM(..., attention_backend="CUSTOM")`).
@@ -20,7 +20,6 @@ import logging
 
 import torch
 
-from vllm.utils.torch_utils import is_quantized_kv_cache
 from vllm.v1.attention.backend import AttentionCGSupport, AttentionType
 from vllm.v1.attention.backends import flash_attn as _fa
 from vllm.v1.attention.backends.flash_attn import (
@@ -29,6 +28,7 @@ from vllm.v1.attention.backends.flash_attn import (
     FlashAttentionMetadata,
     FlashAttentionMetadataBuilder,
 )
+from vllm.v1.kv_cache_interface import is_quantized_kv_cache
 
 from fastdecode import config, cpu_ops, sr, state, verify
 from fastdecode.plan import DevicePlan, build_host_plan, to_device
@@ -70,6 +70,7 @@ class FastDecodeBackend(FlashAttentionBackend):
     # K/V have to be written from inside forward(), which runs eagerly (it is a
     # piecewise-cudagraph splitting op).
     forward_includes_kv_cache_update: bool = True
+    supports_kv_cache_update_bypass: bool = False
 
     @staticmethod
     def get_name() -> str:
@@ -133,10 +134,20 @@ class FastDecodeMetadataBuilder(FlashAttentionMetadataBuilder):
     def __init__(self, kv_cache_spec, layer_names, vllm_config, device):
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
         self.supports_draft_decode_metadata_update = False
+        # vLLM passes a spec with smaller blocks if a backend needs kernel blocks
+        # below the KV block size. Check before the CPU tier is sized from it.
+        kv_block_size = vllm_config.cache_config.block_size
+        if config.enabled() and kv_cache_spec.block_size != kv_block_size:
+            raise NotImplementedError(
+                "FastDecode needs kernel block size == KV block size "
+                f"({kv_cache_spec.block_size} vs {kv_block_size})"
+            )
         state.ensure_store(vllm_config, kv_cache_spec, layer_names)
         if config.sr_enabled():
-            # here rather than at plugin load: only the worker needs the V2 runner
-            sr.apply_worker_patches()
+            # here rather than at plugin load: only the worker runs the model
+            from fastdecode.compat.ubatch import apply_worker_patches
+
+            apply_worker_patches()
 
     def use_cascade_attention(self, *args, **kwargs) -> bool:
         return False
@@ -150,11 +161,6 @@ class FastDecodeMetadataBuilder(FlashAttentionMetadataBuilder):
         store = state.STORE
         if store is None:
             return md
-        if self.kernel_block_size not in (None, store.block_size):
-            raise NotImplementedError(
-                "FastDecode needs kernel block size == KV block size "
-                f"({self.kernel_block_size} vs {store.block_size})"
-            )
         bs = store.block_size
         num_reqs = cm.num_reqs
         if num_reqs == 0:
@@ -216,6 +222,12 @@ class FastDecodeImpl(FlashAttentionImpl):
             raise NotImplementedError("FastDecode: quantized KV cache is not supported")
         if self.dcp_world_size > 1:
             raise NotImplementedError("FastDecode: DCP is not supported")
+        if config.enabled() and self.kv_sharing_target_layer_name is not None:
+            # The CPU store is per layer, and this layer never writes its own.
+            raise NotImplementedError(
+                "FastDecode: KV sharing between layers is not supported "
+                f"(this layer reads the KV of {self.kv_sharing_target_layer_name})"
+            )
 
     def forward(
         self,

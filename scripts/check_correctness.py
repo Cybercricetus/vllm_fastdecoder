@@ -171,13 +171,13 @@ def main() -> None:
     ap.add_argument("--arms", default=None,
                     help="comma-separated subset of: baseline, baseline_alt (noise floor), "
                          "baseline_pw (stock, piecewise cudagraphs only), fd_c0 (FastDecode "
-                         "code path, no CPU tier, baseline GPU KV), fastdecode; S/R spike: "
+                         "code path, no CPU tier, baseline GPU KV), fastdecode; S/R pipeline: "
                          "baseline_eager, fastdecode_eager, fastdecode_sr. Default: "
                          "baseline,baseline_alt,fastdecode (gsm8k: baseline,fastdecode)")
     ap.add_argument("--ref", default="baseline", choices=["baseline", "baseline_eager"],
                     help="stock-vLLM arm everything is compared with; baseline_alt (the noise "
                          "floor) reruns it with other batching. Use baseline_eager for the "
-                         "eager S/R spike arms, so eager-vs-compiled differences are not "
+                         "eager S/R pipeline arms, so eager-vs-compiled differences are not "
                          "blamed on FastDecode")
     ap.add_argument("--reuse", default="",
                     help="comma-separated arms whose saved outputs in --outdir are reused "
@@ -196,7 +196,8 @@ def main() -> None:
     ref = args.ref
     names = [ref] + [n for n in names if n != ref]
     # settings that change an arm's outputs; a saved run is reused only if they match
-    same = ("model", "max_model_len", "task", "limit", "max_tokens", "topk", "gpu_mem_util")
+    same = ("model", "max_model_len", "block_size", "task", "limit", "max_tokens", "topk",
+            "gpu_mem_util")
 
     reuse = {a.strip() for a in args.reuse.split(",") if a.strip()}
     runs = {}
