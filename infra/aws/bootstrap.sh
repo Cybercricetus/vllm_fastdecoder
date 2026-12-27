@@ -37,8 +37,16 @@ export PATH="$HOME/.local/bin:$PATH"
 uv venv -q --allow-existing -p 3.12 "$TREE/.venv"
 uv pip install -q --python "$TREE/.venv/bin/python" vllm==0.31.0 ninja datasets scipy pytest
 uv pip install -q --python "$TREE/.venv/bin/python" -e "$TREE" --no-deps
-"$TREE/.venv/bin/python" -c "import torch, vllm; print('torch', torch.__version__, 'vllm', vllm.__version__, 'cuda', torch.cuda.is_available())"
+# Activating the venv puts ninja on PATH (torch needs it to build the kernel) and
+# gives each tree its own build dir: both trees name the extension
+# "fastdecode_cpu", so in the default cache they would overwrite each other.
+if ! grep -q TORCH_EXTENSIONS_DIR "$TREE/.venv/bin/activate"; then
+  echo "export TORCH_EXTENSIONS_DIR='$TREE/.venv/torch_extensions'" >>"$TREE/.venv/bin/activate"
+fi
+# shellcheck source=/dev/null
+source "$TREE/.venv/bin/activate"
+python -c "import torch, vllm; print('torch', torch.__version__, 'vllm', vllm.__version__, 'cuda', torch.cuda.is_available())"
 
 # 5. The tree's own CPU-only tests (the first run JIT-compiles the kernel).
 cd "$TREE"
-.venv/bin/python -m pytest tests -q
+python -m pytest tests -q
