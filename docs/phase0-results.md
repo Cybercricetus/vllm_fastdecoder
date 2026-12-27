@@ -2,7 +2,11 @@
 
 **Decision: GO.** The proof of concept (PoC) reproduces on AWS at 4.5× stock vLLM, which meets the rule set before the run. With a realistic amount of GPU memory the gain is smaller: 1.3–1.6×, on both a model without GQA and a current GQA model.
 
-Terms: *fastdecode* is the PoC's method, where the GPU and CPU take turns in every layer. *sr* is PR #1 (`feat/sr-split`), which overlaps them as in Figure 5 of the paper. *Eager* arms run without CUDA graphs; sr requires this.
+Terms (these are benchmark arm names, not the paper's):
+- *fastdecode* is the PoC's first version. It computes attention on the CPU as the paper does, but without the paper's pipeline: the GPU and CPU take turns in every layer.
+- *sr* is PR #1 (`feat/sr-split`). It adds the Figure 5 pipeline, so the GPU and CPU work at the same time. This is the closer match to the paper's FastDecode. The paper's staggered admission of requests (§4.2) is not implemented in either.
+
+*Eager* arms run without CUDA graphs; sr requires this.
 
 ## Results
 
@@ -70,7 +74,7 @@ It also needs a CPU probe with Qwen3-8B's KV shape before it can cover GQA model
 
 ## Limits of this evidence
 
-- **The 4–6× results come from a deliberately small GPU KV cache** (1 GiB). Quote the 8 and 5 GiB rows as the realistic numbers.
+- **The 3.5–5.7× results come from a deliberately small GPU KV cache** (1 GiB). Quote the 8 and 5 GiB rows as the realistic numbers.
 - **8 and 5 GiB were the first sizes tried and they worked**, so they are not proven maximums. Qwen3-8B at 5 GiB logged recoverable out-of-memory warnings, so it is close to the limit. Vicuna-7b at 8 GiB logged none and may have some room left, which would help baseline slightly.
 - **Baseline is not the strongest possible vLLM.** Chunked prefill and prefix caching are off in every arm because the PoC requires it. FP8 weights and speculative decoding were not tried.
 - **Long-context output was not checked for correctness.** The parity check uses short prompts only. Do this before quoting the 2K and 8K numbers.
