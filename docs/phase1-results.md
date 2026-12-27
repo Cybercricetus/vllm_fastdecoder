@@ -28,7 +28,7 @@ Speedups at block size 16 against Phase 0:
 | Qwen3-8B, 5 GiB | PoC + pipeline | 1.30× | 1.30× | 0% |
 
 - **The +7% is probably not an improvement.** In Phase 0's first run, two of the four PoC sessions were unusually slow (about 257 tok/s, against 290 for the other two). This run has no slow sessions, and its 292.6 tok/s is close to the two normal ones.
-- **Block size 64, vLLM 0.36's default, makes the PoC 4.6% faster than block size 16** on Qwen3-8B. Stock vLLM and the pipeline hardly change. The cause has not been investigated.
+- **Block size 64, vLLM 0.36's default, makes the PoC 4.6% faster than block size 16** on Qwen3-8B. The throughput of stock vLLM and the pipeline hardly changes, but stock vLLM's median time per output token falls from 164 to 133 ms. The cause has not been investigated.
 - **The pipeline is still slower than the plain PoC on Qwen3-8B at 5 GiB:** by 20% at block size 16 and 23% at 64. On vicuna-7b at 1 GiB it is 17% faster. Phase 0 showed the same pattern, and splitting only when it pays is planned for Phase 2.
 
 Median time per output token, excluding queueing:
@@ -58,13 +58,13 @@ Every run passes the script's check against stock vLLM's own variation. However,
 Other checks:
 - **GPU self-test**, split attention against stock FlashAttention: pass at block sizes 16 and 64, with 32 and 8 KV heads.
 - **vLLM's default settings** (block size 64, extensible KV cache requested): the engine starts, the plugin turns the extensible cache off, and all 128 answers to a simple factual prompt are right.
-- **Unit tests:** 146 pass on macOS. On the AWS host 144 passed, before the fix below added two more; the suite was not rerun there afterwards.
+- **Unit tests:** 155 pass on macOS. On the AWS host 144 passed, before later fixes added 11 more; the suite was not rerun there afterwards.
 
 ## What changed in the port
 
 - **Block size:** the plugin works with any KV block size, where it used to be tested at 16 only.
 - **vLLM internals:** all patches are now in `fastdecode/compat/`. The plugin refuses to start on an unsupported vLLM version.
-- **Unsupported setups fail at startup with a clear message**, including models with several KV cache groups.
+- **Unsupported setups fail at startup with a clear message**, including models with several KV cache groups, any attention backend other than `CUSTOM` while the CPU tier is on, and mixture-of-experts models with the pipeline. The last two checks were added after the GPU runs and are covered by unit tests only.
 - **The CPU kernel** is compiled as C++20, which torch 2.14 requires.
 - **One bug was found only on the GPU:** vLLM 0.36 removed an attribute the plugin read, and a unit test had set it by hand. The code is fixed, and the tests now build the object the way vLLM does.
 
@@ -73,7 +73,7 @@ Other checks:
 - **vicuna-7b has no 0.31 control.** vLLM 0.36 runs it through its Transformers modeling backend, while Qwen3-8B still uses vLLM's native code. All three systems are affected equally, and stock throughput matches Phase 0 (60.8 against 60.6 tok/s).
 - **Only two of Phase 0's workloads were repeated.** vicuna-7b at 8 GiB, Qwen3-8B at 1 GiB, and the 2K and 8K inputs were not rerun on 0.36.
 - **Phase 0's other limits still apply:** random prompts with a fixed output length, no long-context correctness check, chunked prefill and prefix caching off, and one machine type with one GPU. The 1 GiB case is deliberately small, so quote the 5 GiB rows as the realistic numbers.
-- **Not tested:** the Docker image, and mixture-of-experts models. With the pipeline on one GPU, a mixture-of-experts model is expected to hit a vLLM assertion, and the plugin does not refuse it at startup.
+- **Not tested:** the Docker image, and mixture-of-experts models without the pipeline. With the pipeline, the plugin now refuses them at startup, because vLLM is expected to stop at an assertion in the first split step.
 
 ## Setup
 

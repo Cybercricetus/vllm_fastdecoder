@@ -7,17 +7,15 @@
 - **PoC**：GPU 和 CPU 轮流工作，等对方算完再继续。
 - **PoC + pipeline**（PR #1）：把 batch 切成两半错开跑，GPU 算一半的同时 CPU 算另一半，对应论文的 Figure 5。
 
-| 模型 | GPU KV | 原生 vLLM | PoC | PoC + pipeline |
-|---|---|---|---|---|
-| vicuna-7b | 1 GiB | 60.6 tok/s | 290.3（4.79×）† | 347.5（5.74×） |
-| vicuna-7b | 8 GiB | 279.7 | 371.1（1.33×） | 433.8（1.55×） |
-| Qwen3-8B | 5 GiB | 505.2 | 821.4（1.63×） | 658.6（1.30×） |
+| 模型 | GPU KV | vLLM 版本 | 原生 vLLM | PoC | PoC + pipeline |
+|---|---|---|---|---|---|
+| vicuna-7b | 1 GiB | 0.36.0 | 60.8 tok/s | 292.6（4.82×） | 342.0（5.63×） |
+| vicuna-7b | 8 GiB | 0.31.0 | 279.7 | 371.1（1.33×） | 433.8（1.55×） |
+| Qwen3-8B | 5 GiB | 0.36.0 | 510.8 | 823.2（1.61×） | 662.6（1.30×） |
 
-† 关掉 CUDA graph，和同一行的 pipeline 条件一致。
+KV block 大小都是 16。vicuna-7b 8 GiB 这一行是在 vLLM 0.31.0 上测的，还没有在 0.36 上重测。
 
-表中数字是在 vLLM 0.31.0 上测的，还没有在当前支持的 0.36 上重测。
-
-显存越紧张，优势越大。pipeline 不一定更快：CPU 部分很少时，切 batch 的开销会超过收益（如 Qwen3-8B 5 GiB）。完整数据和测试条件见 [Phase 0 报告](docs/phase0-results.md)，后续计划见[设计文档](docs/superpowers/specs/2026-12-04-vllm-fastdecode-plugin-design.md)。
+显存越紧张，优势越大。pipeline 不一定更快：CPU 部分很少时，切 batch 的开销会超过收益（如 Qwen3-8B 5 GiB）。完整数据和测试条件见 [Phase 0 报告](docs/phase0-results.md)（0.31.0）和 [Phase 1 报告](docs/phase1-results.md)（0.36.0），后续计划见[设计文档](docs/superpowers/specs/2026-12-04-vllm-fastdecode-plugin-design.md)。
 
 ## 原理和这版的取舍
 
@@ -74,7 +72,7 @@ vLLM 0.36 默认的 KV block 大小是 64 个 token，可以用 `--block-size` �
 
 | 环境变量 | 含义 |
 |---|---|
-| `FASTDECODE_CPU_KV_GB` / `FASTDECODE_CPU_BLOCKS` | CPU KV 层的大小（二选一）。不设置时，CUSTOM backend 等同于原生 FlashAttention |
+| `FASTDECODE_CPU_KV_GB` / `FASTDECODE_CPU_BLOCKS` | CPU KV 层的大小（二选一），建议用 `FASTDECODE_CPU_KV_GB`。`FASTDECODE_CPU_BLOCKS` 数的是 block 个数，同一个值在默认 block 大小 64 下占的内存是 16 时的 4 倍。都不设置时，CUSTOM backend 等同于原生 FlashAttention |
 | `FASTDECODE_CPU_THREADS` | CPU kernel 的线程数，建议设为 P 核数 |
 | `FASTDECODE_MARCH` | JIT 编译用的 `-march`，默认 `native` |
 | `FASTDECODE_STATS=1` | 每 50 步打印一次请求在 GPU/CPU 上的分布 |
