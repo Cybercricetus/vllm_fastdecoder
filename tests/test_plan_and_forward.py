@@ -328,13 +328,13 @@ def test_engine_core_patch(monkeypatch):
 
 
 def test_ensure_store_matches_engine_side(monkeypatch):
-    from vllm.v1.kv_cache_interface import FullAttentionSpec
+    from vllm.v1.kv_cache_interface import AttentionSpec
 
     from fastdecode import config
 
     monkeypatch.setenv("FASTDECODE_CPU_KV_GB", "0.01")
     monkeypatch.setattr(cpu_ops, "load_ext", lambda: SimpleNamespace(has_avx2=lambda: True, get_num_threads=lambda: 1))
-    spec = FullAttentionSpec(block_size=16, num_kv_heads=4, head_size=64, dtype=torch.float16)
+    spec = AttentionSpec(block_size=16, num_kv_heads=4, head_size=64, dtype=torch.float16)
     names = ["a", "b"]
     vc = SimpleNamespace(cache_config=SimpleNamespace(num_gpu_blocks=None))
     state.ensure_store(vc, spec, names)
