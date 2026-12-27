@@ -73,6 +73,8 @@ def test_accepts_full_attention():
     (full_attention_group(head_size_v=64), "head_size_v"),
     (full_attention_group(tokens_per_state=4), "tokens_per_state"),
     (full_attention_group(page_size_padded=1 << 20), "padded"),
+    (full_attention_group(num_head_slots=2), "packed"),
+    (full_attention_group(state_content_bytes=512), "packed"),
 ])
 def test_refuses_other_caches(group, match):
     with pytest.raises(NotImplementedError, match=match):
@@ -83,6 +85,13 @@ def test_refuses_bad_spec_in_any_layer():
     group = full_attention_group()
     group.kv_cache_specs["l31"] = quantized_group().kv_cache_specs["l31"]
     with pytest.raises(NotImplementedError, match="quantized"):
+        config.validate_kv_cache_config(cfg(group))
+
+
+def test_refuses_mixed_layers():
+    group = full_attention_group()
+    group.kv_cache_specs["l31"] = full_attention_group(num_kv_heads=16).kv_cache_specs["l31"]
+    with pytest.raises(NotImplementedError, match="same KV layout"):
         config.validate_kv_cache_config(cfg(group))
 
 

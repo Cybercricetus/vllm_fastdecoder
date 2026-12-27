@@ -77,8 +77,12 @@ def validate_kv_cache_config(kv_cache_config) -> None:
         raise NotImplementedError(
             f"FastDecode needs full attention, got {groups[0].manager_cls.__name__}"
         )
-    for spec in groups[0].kv_cache_specs.values():
+    specs = groups[0].kv_cache_specs.values()
+    for spec in specs:
         validate_spec(spec)
+    # The CPU tier is sized and allocated from one layer's spec.
+    if len(set(specs)) != 1:
+        raise NotImplementedError("FastDecode needs every layer to have the same KV layout")
 
 
 def validate_spec(spec) -> None:
@@ -95,3 +99,5 @@ def validate_spec(spec) -> None:
         raise NotImplementedError("FastDecode needs tokens_per_state == 1")
     if spec.page_size_padded is not None:
         raise NotImplementedError("FastDecode does not support padded KV cache pages")
+    if spec.num_head_slots is not None or spec.state_content_bytes is not None:
+        raise NotImplementedError("FastDecode does not support packed KV cache layouts")

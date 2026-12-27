@@ -43,16 +43,18 @@ def ensure_store(vllm_config, spec, layer_names: list[str]) -> None:
     num_gpu = vllm_config.cache_config.num_gpu_blocks
     if num_gpu is None:
         return
+    same_cache = STORE is not None and STORE.num_gpu_blocks == num_gpu
+    # vLLM builds one builder per attention shape (spec, query heads), each with
+    # only its own layers. The store is sized for one builder holding them all.
+    if same_cache and any(n not in STORE.k for n in layer_names):
+        raise NotImplementedError(
+            "FastDecode does not support layers with different attention shapes"
+        )
     num_cpu = config.resolve_num_cpu_blocks_from_spec(spec, len(layer_names))
     if num_cpu <= 0:
         STORE = None
         return
-    if (
-        STORE is not None
-        and STORE.num_gpu_blocks == num_gpu
-        and STORE.num_cpu_blocks == num_cpu
-        and all(n in STORE.k for n in layer_names)
-    ):
+    if same_cache and STORE.num_cpu_blocks == num_cpu:
         return
     config.validate_spec(spec)
     store = CpuKVStore(

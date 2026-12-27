@@ -348,6 +348,29 @@ def test_ensure_store_matches_engine_side(monkeypatch):
     assert st.k["a"].shape == (expected, 4, 16, 64)
 
 
+def test_ensure_store_refuses_a_second_set_of_layers(monkeypatch):
+    """vLLM builds one metadata builder per attention shape, each with only its
+    own layers, so a builder with new layers means the model mixes shapes."""
+    from vllm.v1.kv_cache_interface import AttentionSpec
+
+    monkeypatch.setenv("FASTDECODE_CPU_BLOCKS", "4")
+    monkeypatch.setattr(cpu_ops, "load_ext", lambda: SimpleNamespace(has_avx2=lambda: True, get_num_threads=lambda: 1))
+    monkeypatch.setattr(state, "STORE", None)
+    spec = AttentionSpec(block_size=16, num_kv_heads=4, head_size=64, dtype=torch.float16)
+    vc = SimpleNamespace(cache_config=SimpleNamespace(num_gpu_blocks=50))
+    state.ensure_store(vc, spec, ["a", "b"])
+    st = state.STORE
+    state.ensure_store(vc, spec, ["a", "b"])  # another micro-batch's builder
+    assert state.STORE is st
+    with pytest.raises(NotImplementedError, match="different attention shapes"):
+        state.ensure_store(vc, spec, ["c"])
+    assert state.STORE is st and set(st.k) == {"a", "b"}
+
+    vc.cache_config.num_gpu_blocks = 60  # a new KV cache: rebuild
+    state.ensure_store(vc, spec, ["c"])
+    assert state.STORE.num_gpu_blocks == 60 and set(state.STORE.k) == {"c"}
+
+
 def test_block_pool_hands_out_gpu_blocks_first(monkeypatch):
     """Drive vLLM's real BlockPool through allocate/free churn: a request must
     never receive a CPU block while a GPU block is free."""
