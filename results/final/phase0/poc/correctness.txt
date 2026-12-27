@@ -1,0 +1,4 @@
+ baseline_alt vs baseline: exact 126/128, close 2, FAIL 0, median first divergence at token 64
+   fastdecode vs baseline: exact 127/128, close 1, FAIL 0, median first divergence at token 229
+exact-match rate fastdecode 0.992 vs noise floor 0.984 (Fisher p=1)
+PASS: FastDecode is within vLLM's own batch-variance noise.

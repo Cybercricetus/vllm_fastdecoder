@@ -1,0 +1,9 @@
+GPU: NVIDIA L4 | CPU: AMD EPYC 7R13 Processor x64 | vllm 0.31.0 torch 2.13.0+cu130
+
+arm          sessions  mean tok/s       sd    CV%  TPOT p50 ms
+baseline            4        60.6      0.1   0.09         79.4
+fastdecode          4       273.8     18.9   6.92        380.9
+
+fastdecode vs baseline: ratio 4.517x  95% CI [4.245, 4.790]
+  Welch t=22.50 df=3.0 p=0.00019 | Mann-Whitney p=0.029
+  => SIGNIFICANT at alpha=0.05 (faster)

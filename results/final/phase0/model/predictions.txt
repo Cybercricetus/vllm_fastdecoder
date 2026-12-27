@@ -1,0 +1,17 @@
+prefill time is ignored; error = (predicted - measured) / measured
+arm                 predicted   measured    error  notes
+# results/final/phase0/poc/bench.jsonl
+baseline                 72.9       60.6    20.2%
+fastdecode              275.1      273.8     0.5%
+# results/aws/fd-sr/results/queue/sr-tiered.jsonl
+baseline                 72.9       60.6    20.3%
+baseline_eager           71.9       60.0    19.9%
+fastdecode_eager        274.1      290.3    -5.6%
+fastdecode_sr           357.4      347.5     2.9%
+# results/aws/fd-sr/results/queue/natural.jsonl
+baseline                479.8      279.7    71.5%
+fastdecode              316.7      371.1   -14.6%
+fastdecode_sr           431.0      433.8    -0.6%
+# results/aws/fd-sr/results/queue/sr-cpu-heavy.jsonl
+fastdecode_eager        270.3      285.0    -5.1%
+fastdecode_sr           351.0      342.2     2.6%

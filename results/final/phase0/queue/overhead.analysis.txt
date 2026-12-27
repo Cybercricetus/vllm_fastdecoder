@@ -1,0 +1,18 @@
+GPU: NVIDIA L4 | CPU: AMD EPYC 7R13 Processor x64 | vllm 0.31.0 torch 2.13.0+cu130
+
+arm          sessions  mean tok/s       sd    CV%  TPOT p50 ms
+baseline_pw         4       280.3      0.4   0.14        122.3
+fd_c0               4       280.1      0.5   0.16        122.8
+
+fd_c0 vs baseline_pw: ratio 0.999x  95% CI [0.998, 1.001]
+  Welch t=-0.52 df=5.8 p=0.62 | Mann-Whitney p=0.69
+  => not significant at alpha=0.05
+GPU: NVIDIA L4 | CPU: AMD EPYC 7R13 Processor x64 | vllm 0.31.0 torch 2.13.0+cu130
+
+arm          sessions  mean tok/s       sd    CV%  TPOT p50 ms
+baseline_pw         4       280.3      0.4   0.14        122.3
+fd_c0               4       280.1      0.5   0.16        122.8
+
+baseline_pw vs fd_c0: ratio 1.001x  95% CI [0.999, 1.002]
+  Welch t=0.52 df=5.8 p=0.62 | Mann-Whitney p=0.69
+  => not significant at alpha=0.05

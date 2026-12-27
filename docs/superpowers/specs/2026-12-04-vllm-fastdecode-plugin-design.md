@@ -1,12 +1,12 @@
 # vllm-fastdecode: design
 
-*Status: draft v4, 2026-12-24. Builds on the existing proof of concept (PoC). Test hardware is AWS (§4). The open questions in §13 are postponed.*
+*Status: draft v5, 2026-12-27. Phase 0 is done and the decision is GO ([results](../../phase0-results.md)). Builds on the existing proof of concept (PoC). Test hardware is AWS (§4). The open questions in §13 are postponed.*
 
 **Related documents**
 - [Feasibility study](../../fastdecode-vllm-feasibility.md): paper summary, vLLM's extension points with code references, rough performance estimates, risks. It was written before the PoC was read. Its architecture (§5) and plan (§7) assume all KV lives on the CPU; where it differs from this document, this document wins.
 - The PoC: <https://github.com/Cybercricetus/vllm_fastdecoder>.
   - `master` (`a360916`): an unpipelined prototype on vLLM 0.31.0.
-  - PR #1 (`feat/sr-split`, `d6fd91d`): adds the Figure 5 pipeline. It passes CPU-only tests but hasn't been run on a GPU yet.
+  - PR #1 (`feat/sr-split`, `d6fd91d`): adds the Figure 5 pipeline. Validated on a GPU in Phase 0.
 
 **Terminology**
 - **GPU tier / CPU tier:** KV blocks kept in GPU memory and in host memory. The scheduler sees both as one pool of block IDs. IDs at or above G (the number of GPU blocks) live in host memory.
@@ -26,7 +26,7 @@
 - FastDecode was raised inside vLLM in 2024 ([#3606](https://github.com/vllm-project/vllm/issues/3606), opened by a vLLM maintainer). Nobody designed, benchmarked or proposed it, and the stale bot closed it.
 - The closest later feature, attention-FFN disaggregation (AFD), stalled as a PR to vLLM core. It now lives as an official plugin under vLLM's GitHub org, [`vllm-project/afd-plugin`](https://github.com/vllm-project/afd-plugin).
 - This project follows the same route: a plugin that works on stock vLLM, built to the standard of an official `vllm-project` plugin, plus a few small generic hooks merged into vLLM core.
-- A PoC by the project owner and a collaborator already shows a significant speedup on vLLM 0.31.0. The numbers are pending (§13).
+- A PoC by the project owner and a collaborator already shows a significant speedup on vLLM 0.31.0. Phase 0 reproduced it on AWS (§2).
 
 **Success means:**
 1. It installs on stock vLLM 0.34.x and serves supported models correctly.
@@ -64,15 +64,19 @@
   - Results come with bootstrap 95% intervals, Welch's t-test and Mann-Whitney.
   - Arms: `baseline`; `baseline_pw` (piecewise CUDA graphs only); `fd_c0` (the FastDecode path with an empty CPU tier, to measure overhead); `fastdecode`.
 
-**PR #1: the Figure 5 pipeline (not yet run on a GPU).**
+**PR #1: the Figure 5 pipeline (validated on a GPU in Phase 0).**
 - It runs vLLM's dual-batch overlap (DBO) on one GPU by patching five pieces of the V2 model runner. Three are the ones the AFD plugin patches, `maybe_build_ubatch_runner`, `dispatch_cg_and_sync_dp` and `UBatchRunner._make_forward_contexts`; the other two are `create_ubatch_slices` and `UBatchContext.__exit__`. The worker's metadata builder installs them, so other vLLM processes never import the V2 runner.
 - In each layer, a micro-batch hands its CPU part to a worker thread, yields, and collects the result when it resumes. The kernels release the GIL, and each micro-batch has its own staging buffers.
 - It splits a step only when a scheduled request has KV in the CPU tier and the step has no prefill. The cut goes where the two halves' CPU work (CPU blocks per request) is closest, not at the token midpoint.
 - An exception in either micro-batch, on the CPU worker or in the thread itself, fails the step with its cause instead of deadlocking.
 - It adds the arms `baseline_eager`, `fastdecode_eager` and `fastdecode_sr`, the test script `scripts/sr_spike.sh`, and `tests/test_sr.py`, which runs vLLM's real micro-batch threads and hand-off protocol on the CPU.
-- The four limitations the PR first listed (hang on exception, midpoint split, splitting steps with no CPU work, no tests) were fixed in `d6fd91d`. None of it has run on a GPU.
+- The four limitations the PR first listed (hang on exception, midpoint split, splitting steps with no CPU work, no tests) were fixed in `d6fd91d`.
 
-**Limits of the evidence so far.** The README's worked example is vicuna-7b on a 16 GB laptop GPU (RTX 3080 Ti). Vicuna-7b has one KV head per query head, which makes it the most favorable case. GQA models, whose KV is 4–8× smaller, haven't been measured.
+**Measured in Phase 0** (AWS g6.16xlarge, vLLM 0.31.0; [full results](../../phase0-results.md)).
+- At the PoC's settings (vicuna-7b, 1 GiB of GPU KV), the PoC runs at 4.5× stock vLLM and the pipeline at 5.7×.
+- With realistic GPU KV, the PoC gains 1.33× on vicuna-7b and 1.63× on Qwen3-8B (GQA). The pipeline gains 1.55× and 1.30×.
+- The pipeline is slower than the plain PoC when most KV is on the GPU (Qwen3-8B, 5 GiB), so splitting must be conditional (§7.1).
+- Still open: long-context output parity, a stronger stock baseline, and real workloads.
 
 ## 3. Goals, non-goals, anti-goals
 
@@ -205,7 +209,7 @@ vllm serve <model> --attention-backend FASTDECODE \
 ### 7.1 Make the pipeline robust
 
 PR #1's original limitations are fixed on 0.31 (§2). What remains:
-- Validate it on a GPU (Phase 0).
+- Split a step only when the estimated CPU time exceeds the extra GPU cost of running two half-batches. In Phase 0 an unconditional split was 20% slower on Qwen3-8B with 5 GiB of GPU KV.
 - Port its five patches to 0.34; `tests/test_sr.py` must pass there too.
 - Check that the CPU-work split still balances when requests have very uneven CPU-tier lengths. If it doesn't, weigh requests by tokens on the CPU rather than blocks.
 
@@ -290,8 +294,8 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 ## 10. Risks
 
 - **vLLM internals keep changing.** Mitigation: version pin, `compat/`, CI against vLLM `main`.
-- **PR #1 has not run on a GPU.** Its CPU-only tests pass; Phase 0 tests it on a GPU first.
-- **GQA models may gain much less** than the PoC's model did.
+- **The pipeline can lose** when little KV is on the CPU. Mitigation: split conditionally (§7.1).
+- **Newer models leave less to gain.** Many 2026 models use linear, sliding-window or compressed attention, which is out of scope (§3) and stores less KV. Standard GQA models still gain (§2).
 - **The extensible KV cache interaction is subtle.** Turning it off is the safe default.
 - **Host-core contention.** vLLM's own processes compete with the CPU attention threads for cores.
 - **Per-token latency goes up.** This is a throughput feature.
@@ -330,5 +334,5 @@ Use the PoC's method (§2) unchanged, extended to vLLM 0.34 and to GQA models. O
 
 The project owner has postponed these. Neither blocks Phase 0. Access is settled: the builder reaches the AWS instances over SSH.
 
-1. **PoC results.** Which branch produced the speedup? On what machine (GPU, CPU, RAM), with which model and workload? How large was it? Phase 0 re-measures on AWS either way.
+1. **PoC results.** Which branch produced the speedup? On what machine (GPU, CPU, RAM), with which model and workload? How large was it? *Partly answered:* Phase 0 measured 4.5× on AWS. The details of the original run are still unknown.
 2. **License.** Do both authors agree to Apache-2.0? It's needed before the RFC and before any move into `vllm-project`.

@@ -1,0 +1,42 @@
+GPU: NVIDIA L4 | CPU: AMD EPYC 7R13 Processor x64 | vllm 0.31.0 torch 2.13.0+cu130
+
+arm          sessions  mean tok/s       sd    CV%  TPOT p50 ms
+baseline            4       505.2      3.3   0.66        165.8
+fastdecode          4       821.4      3.1   0.37        145.3
+fastdecode_sr        4       658.6      4.2   0.64        183.8
+
+fastdecode vs baseline: ratio 1.626x  95% CI [1.616, 1.636]
+  Welch t=139.39 df=6.0 p=1.1e-11 | Mann-Whitney p=0.029
+  => SIGNIFICANT at alpha=0.05 (faster)
+
+fastdecode_sr vs baseline: ratio 1.304x  95% CI [1.294, 1.314]
+  Welch t=57.17 df=5.7 p=4.2e-09 | Mann-Whitney p=0.029
+  => SIGNIFICANT at alpha=0.05 (faster)
+GPU: NVIDIA L4 | CPU: AMD EPYC 7R13 Processor x64 | vllm 0.31.0 torch 2.13.0+cu130
+
+arm          sessions  mean tok/s       sd    CV%  TPOT p50 ms
+baseline            4       505.2      3.3   0.66        165.8
+fastdecode          4       821.4      3.1   0.37        145.3
+fastdecode_sr        4       658.6      4.2   0.64        183.8
+
+baseline vs fastdecode: ratio 0.615x  95% CI [0.611, 0.619]
+  Welch t=-139.39 df=6.0 p=1.1e-11 | Mann-Whitney p=0.029
+  => SIGNIFICANT at alpha=0.05 (slower)
+
+fastdecode_sr vs fastdecode: ratio 0.802x  95% CI [0.797, 0.807]
+  Welch t=-62.61 df=5.5 p=4.7e-09 | Mann-Whitney p=0.029
+  => SIGNIFICANT at alpha=0.05 (slower)
+GPU: NVIDIA L4 | CPU: AMD EPYC 7R13 Processor x64 | vllm 0.31.0 torch 2.13.0+cu130
+
+arm          sessions  mean tok/s       sd    CV%  TPOT p50 ms
+baseline            4       505.2      3.3   0.66        165.8
+fastdecode          4       821.4      3.1   0.37        145.3
+fastdecode_sr        4       658.6      4.2   0.64        183.8
+
+baseline vs fastdecode_sr: ratio 0.767x  95% CI [0.761, 0.773]
+  Welch t=-57.17 df=5.7 p=4.2e-09 | Mann-Whitney p=0.029
+  => SIGNIFICANT at alpha=0.05 (slower)
+
+fastdecode vs fastdecode_sr: ratio 1.247x  95% CI [1.239, 1.255]
+  Welch t=62.61 df=5.5 p=4.7e-09 | Mann-Whitney p=0.029
+  => SIGNIFICANT at alpha=0.05 (faster)

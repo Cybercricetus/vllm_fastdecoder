@@ -1,0 +1,46 @@
+03:04:08 queue start
+03:04:08 BEGIN sr-smoke
+03:06:00 OK    sr-smoke
+03:06:05 S/R smoke gate: pass
+03:06:05 BEGIN sr-correctness
+03:12:28 OK    sr-correctness
+03:12:33 BEGIN sr-tiered
+06:21:18 OK    sr-tiered
+06:21:26 BEGIN natkv-vicuna-8
+06:23:47 OK    natkv-vicuna-8
+06:23:52 vicuna natural GPU KV = 8 GiB
+06:23:52 BEGIN natural
+07:12:11 OK    natural
+07:12:19 BEGIN qwen-correctness
+07:18:59 OK    qwen-correctness
+07:19:05 BEGIN qwen-tiered
+08:33:44 OK    qwen-tiered
+08:33:53 BEGIN natkv-qwen-5
+08:36:27 OK    natkv-qwen-5
+08:36:32 qwen natural GPU KV = 5 GiB
+08:36:32 BEGIN qwen-natural
+09:06:48 OK    qwen-natural
+09:06:56 BEGIN sr-cpu-heavy
+09:42:25 OK    sr-cpu-heavy
+09:42:32 BEGIN overhead
+10:20:03 OK    overhead
+10:20:10 BEGIN sweep-8
+10:21:47 OK    sweep-8
+10:21:52 BEGIN sweep-16
+10:23:27 OK    sweep-16
+10:23:32 BEGIN sweep-32
+10:25:12 OK    sweep-32
+10:25:17 BEGIN sweep-64
+10:27:03 OK    sweep-64
+10:27:08 BEGIN sweep-128
+10:28:52 OK    sweep-128
+10:28:57 queue done
+10:28:58 longctx start
+10:28:58 BEGIN natkv-long-5
+10:42:17 OK    natkv-long-5
+10:42:22 long-context GPU KV = 5 GiB
+10:42:22 BEGIN qwen-long-8k
+12:21:09 OK    qwen-long-8k
+12:21:16 BEGIN qwen-long-2k
+14:04:41 OK    qwen-long-2k
+14:04:49 longctx done

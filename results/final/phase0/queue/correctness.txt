@@ -1,0 +1,10 @@
+== sr-smoke
+   fastdecode_sr vs baseline_eager: exact 63/64, close 1, FAIL 0, median first divergence at token 50
+== sr-correctness
+    baseline_alt vs baseline_eager: exact 126/128, close 2, FAIL 0, median first divergence at token 153
+fastdecode_eager vs baseline_eager: exact 124/128, close 4, FAIL 0, median first divergence at token 64
+   fastdecode_sr vs baseline_eager: exact 125/128, close 3, FAIL 0, median first divergence at token 64
+== qwen-correctness
+    baseline_alt vs baseline_eager: exact 38/128, close 90, FAIL 0, median first divergence at token 79
+fastdecode_eager vs baseline_eager: exact 41/128, close 87, FAIL 0, median first divergence at token 79
+   fastdecode_sr vs baseline_eager: exact 40/128, close 88, FAIL 0, median first divergence at token 79
