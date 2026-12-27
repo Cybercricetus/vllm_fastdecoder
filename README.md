@@ -1,6 +1,6 @@
 # vllm-fastdecode（缩小版原型）
 
-给 vLLM **v0.31.0** 加一层 CPU 上的 KV cache，并让 CPU 就地计算这部分 attention，参考 [vllm#3606](https://github.com/vllm-project/vllm/issues/3606) / FastDecode（arXiv 2403.11421）和 NEO（MLSys'25）。以 vLLM 插件形式实现，**不改 vLLM 源码，不用编译 CUDA**。
+给 vLLM **v0.36.0** 加一层 CPU 上的 KV cache，并让 CPU 就地计算这部分 attention，参考 [vllm#3606](https://github.com/vllm-project/vllm/issues/3606) / FastDecode（arXiv 2403.11421）和 NEO（MLSys'25）。以 vLLM 插件形式实现，**不改 vLLM 源码，不用编译 CUDA**。
 
 **现状：** 分两种运行方式，都已在 AWS（1 张 L4，64 vCPU）上测过。
 
@@ -15,7 +15,9 @@
 
 † 关掉 CUDA graph，和同一行的 pipeline 条件一致。
 
-显存越紧张，优势越大。pipeline 不一定更快：CPU 部分很少时，切 batch 的开销会超过收益（如 Qwen3-8B 5 GiB）。完整数据和测试条件见 [Phase 0 报告](docs/phase0-results.md)，后续计划见[设计文档](docs/superpowers/specs/2026-12-04-vllm-fastdecode-plugin-design.md)。移植到新版 vLLM 的工作在 `port-vllm-0.36` 分支上。
+表中数字是在 vLLM 0.31.0 上测的，还没有在当前支持的 0.36 上重测。
+
+显存越紧张，优势越大。pipeline 不一定更快：CPU 部分很少时，切 batch 的开销会超过收益（如 Qwen3-8B 5 GiB）。完整数据和测试条件见 [Phase 0 报告](docs/phase0-results.md)，后续计划见[设计文档](docs/superpowers/specs/2026-12-04-vllm-fastdecode-plugin-design.md)。
 
 ## 原理和这版的取舍
 
@@ -29,11 +31,11 @@
 
 ## 安装
 
-要求：原生 Linux（WSL2 的 pinned memory 受限，拷贝会变慢）；NVIDIA 驱动支持 CUDA 13（PyPI 上的 vLLM 0.31.0 wheel 基于 torch 2.13+cu130）；g++ ≥ 9；Python 3.10–3.13。
+要求：原生 Linux（WSL2 的 pinned memory 受限，拷贝会变慢）；NVIDIA 驱动 ≥ 580（vLLM 0.36.0 的 wheel 用 CUDA 13，依赖 torch 2.14.0）；g++ ≥ 11（CPU kernel 按 C++20 编译）；Python 3.11–3.14。
 
 ```bash
 uv venv -p 3.12 .venv && source .venv/bin/activate
-uv pip install vllm==0.31.0 ninja datasets scipy pytest
+uv pip install vllm==0.36.0 ninja datasets scipy pytest
 uv pip install -e . --no-deps
 python -m pytest tests -q   # 只用 CPU；第一次运行会编译 kernel，约 30 秒
 ```
@@ -47,7 +49,15 @@ docker run --gpus all --ipc=host -v ~/.cache/huggingface:/root/.cache/huggingfac
 
 在 Torch 上用 `apptainer build fastdecode.sif docker-daemon://fastdecode:latest`，或把镜像推到 registry 后再 `apptainer pull`。
 
-> 这个插件依赖 vLLM 的内部接口（`EngineCore._initialize_kv_caches`、`FreeKVCacheBlockQueue.prepend_n`、FlashAttention backend 的内部实现），所以**版本锁定在 0.31.0**。PyPI 上已经有 0.32.0，不要直接升级。新版的移植见 `port-vllm-0.36` 分支。
+> 这个插件依赖 vLLM 的内部接口（`EngineCore._initialize_kv_caches`、KV cache 容量检查、`FreeKVCacheBlockQueue.prepend_n`、FlashAttention backend 的内部实现，以及 pipeline 用到的 model runner），所以**只支持 vLLM 0.36.x**。启用 CPU 层时，其他 minor 版本会在启动时报错；`FASTDECODE_ALLOW_UNTESTED_VLLM=1` 可以跳过检查强行尝试，结果没有保证。
+
+在 Mac 上（没有 CUDA）也能跑测试，需要先装好 [uv](https://docs.astral.sh/uv/)：
+
+```bash
+brew install llvm libomp      # Apple clang 没有 OpenMP
+bash infra/dev/mac_env.sh     # 在 .dev/ 里建 vLLM 0.36.0 源码和 venv
+.dev/test.sh tests -q
+```
 
 ## 使用
 
@@ -60,6 +70,8 @@ vllm serve lmsys/vicuna-7b-v1.5 --attention-backend CUSTOM \
 
 在 Python 里用：`LLM(..., attention_backend="CUSTOM", enable_prefix_caching=False, enable_chunked_prefill=False)`，环境变量同上。
 
+vLLM 0.36 默认的 KV block 大小是 64 个 token，可以用 `--block-size` 改。vLLM 的 extensible KV cache 由 FastDecode 自动关掉，不需要额外参数。
+
 | 环境变量 | 含义 |
 |---|---|
 | `FASTDECODE_CPU_KV_GB` / `FASTDECODE_CPU_BLOCKS` | CPU KV 层的大小（二选一）。不设置时，CUSTOM backend 等同于原生 FlashAttention |
@@ -68,11 +80,12 @@ vllm serve lmsys/vicuna-7b-v1.5 --attention-backend CUSTOM \
 | `FASTDECODE_STATS=1` | 每 50 步打印一次请求在 GPU/CPU 上的分布 |
 | `FASTDECODE_VERIFY=1` | **调试用，很慢**：在线自检（见下文"排查正确性问题"），不能和 pipeline 一起用 |
 | `FASTDECODE_SR=1` | 打开 pipeline，还需要下面这些设置 |
+| `FASTDECODE_ALLOW_UNTESTED_VLLM=1` | 允许在没测过的 vLLM 版本上启动 |
 
 打开 pipeline：
 
 ```bash
-VLLM_USE_V2_MODEL_RUNNER=1 FASTDECODE_SR=1 \
+FASTDECODE_SR=1 \
 FASTDECODE_CPU_KV_GB=32 FASTDECODE_CPU_THREADS=6 \
 vllm serve lmsys/vicuna-7b-v1.5 --attention-backend CUSTOM \
   --enforce-eager --enable-dbo --dbo-decode-token-threshold 16 \
@@ -81,7 +94,7 @@ vllm serve lmsys/vicuna-7b-v1.5 --attention-backend CUSTOM \
   --max-model-len 2048 --max-num-batched-tokens 4096 --max-num-seqs 128
 ```
 
-`--all2all-backend` 只是为了通过 vLLM 的配置检查，实际不会用到。
+其中 `--enable-dbo` 提供两个轮流运行的 micro-batch；切开的步不能用 CUDA graph，所以必须加 `--enforce-eager`；只有纯 decode、token 数达到 `--dbo-decode-token-threshold` 且有请求的 KV 在内存里的步才会切开；`--all2all-backend` 只是为了通过 vLLM 的配置检查，实际不会用到。
 
 ## 实验流程（按顺序跑）
 
@@ -91,11 +104,11 @@ vllm serve lmsys/vicuna-7b-v1.5 --attention-backend CUSTOM \
    **`scripts/gpu_selftest.py`**：同一个前向流程换成**真实的 CUDA 算子**（FlashAttention、reshape_and_cache_flash、merge_attn_states），不加载模型，模拟连续批处理（请求到达、decode、结束、block 复用），每一步都和"把全部 KV 放在一块大显存里的原生 FlashAttention"逐元素对比。约 1 分钟。
 2. **`scripts/probe_cpu_attn.py`**：测出本机 CPU 每秒最多能贡献多少 token。**先跑这一步**，它决定这台机器能不能看到加速（见下一节）。
 3. **`scripts/check_correctness.py --task tokens`**：故意把 GPU KV 设得很小，强迫大部分 KV 放到 CPU，然后与原生 vLLM 逐 token 对比 greedy 输出，判定标准与 vLLM 自己的测试一致（`check_logprobs_close`）。同时测**噪声底**：原生 vLLM 只改 `max_num_seqs` 时自己和自己的差异。vLLM 不是 batch-invariant 的，而 FastDecode 必然会改变 batch 构成。
-4. **`scripts/bench.py`**：所有组的 GPU KV 大小（`--gpu-kv-gib`）完全相同，fastdecode 组只额外多一个 CPU 层。每个 session 启动一次新引擎，按 ABBA 顺序交替，每组至少 4 个 session。注意原生 vLLM 要求 GPU KV 至少能放下一条 `max_model_len` 的请求（FastDecode 组会把 CPU 层算进去），所以脚本默认 `--max-model-len 1024`。
+4. **`scripts/bench.py`**：所有组的 GPU KV 大小（`--gpu-kv-gib`）完全相同，fastdecode 组只额外多一个 CPU 层。KV block 大小也相同（`--block-size`，脚本默认 16，和 Phase 0 一致）。每个 session 启动一次新引擎，按 ABBA 顺序交替，每组至少 4 个 session。注意原生 vLLM 要求 GPU KV 至少能放下一条 `max_model_len` 的请求（FastDecode 组会把 CPU 层算进去），所以脚本默认 `--max-model-len 1024`。
 5. **`scripts/analyze.py`**：以 session 为统计单位，给出吞吐比的 bootstrap 95% CI、Welch t 检验、Mann-Whitney 检验，并报告 TPOT。
 6. （可选）**`check_correctness.py --task gsm8k`**：任务级正确性。用 McNemar 检验看是否有差异，用 **TOST 等价检验**支撑"没有损失"的结论。**"不显著"不等于"等价"**，只有 TOST 才能支撑这个说法；margin 要事先定好。
 
-可选的实验组：`baseline`（原生，默认 cudagraph）、`baseline_pw`（原生，只用 piecewise cudagraph，这是 FastDecode 强制使用的模式）、`fd_c0`（走 FastDecode 代码路径但 CPU 层为 0，用来测额外开销，应该约等于 `baseline_pw`）、`fastdecode`（PoC）、`fastdecode_sr`（PoC + pipeline）。pipeline 不能用 CUDA graph，所以另有 `baseline_eager` 和 `fastdecode_eager` 作为同条件对照。`scripts/sr_spike.sh` 会跑完 pipeline 的正确性和吞吐测试。
+可选的实验组：`baseline`（原生，默认 cudagraph）、`baseline_pw`（原生，只用 piecewise cudagraph，这是 FastDecode 强制使用的模式）、`fd_c0`（走 FastDecode 代码路径但 CPU 层为 0，用来测额外开销，应该约等于 `baseline_pw`）、`fastdecode`（PoC）、`fastdecode_sr`（PoC + pipeline）。pipeline 不能用 CUDA graph，所以另有 `baseline_eager` 和 `fastdecode_eager` 作为同条件对照。`scripts/run_pipeline.sh` 会跑完 pipeline 的正确性和吞吐测试。
 
 ## 排查正确性问题
 
@@ -136,13 +149,13 @@ fastdecode/plan.py       每步的执行计划（纯 CPU 张量，可单独测�
 fastdecode/state.py      worker 进程里的 CPU KV 存储和 pinned 缓冲区
 fastdecode/csrc/cpu_attn.cpp  CPU kernel（OpenMP + AVX2/F16C，fp32 累加）
 fastdecode/verify.py     FASTDECODE_VERIFY=1 的在线自检
-scripts/                 probe / gpu_selftest / check_correctness / bench / analyze / run_all.sh
+scripts/                 probe / gpu_selftest / check_correctness / bench / analyze / run_all.sh / run_pipeline.sh
 infra/aws/               在 AWS 上开机、同步、跑实验的脚本
+infra/dev/               在 Mac 上建只用 CPU 的测试环境
 tests/                   只用 CPU 的测试
 ```
 
 ## 下一步
 
-1. 移植到新版 vLLM（进行中，`port-vllm-0.36` 分支）。
-2. 只在划算时才切 batch；支持 chunked prefill 和 prefix caching。
-3. 论文 Algorithm 1 的负载稳定调度。
+1. 只在划算时才切 batch；支持 chunked prefill 和 prefix caching。
+2. 论文 Algorithm 1 的负载稳定调度。

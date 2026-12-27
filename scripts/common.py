@@ -34,23 +34,21 @@ ARMS = {
     "fd_c0": dict(attention_backend="CUSTOM", env={}),
     # FastDecode with the CPU tier (size from --cpu-kv-gib)
     "fastdecode": dict(attention_backend="CUSTOM", env={"FASTDECODE_CPU_KV_GB": None}),
-    # --- S/R spike (feat/sr-split). Micro-batched steps cannot use CUDA graphs,
-    # so these arms all run eagerly on the V2 model runner; compare
-    # fastdecode_sr with fastdecode_eager to see what the overlap buys.
+    # --- S/R pipeline. Micro-batched steps cannot use CUDA graphs, so these
+    # arms all run eagerly; compare fastdecode_sr with fastdecode_eager to see
+    # what the overlap buys.
     "baseline_eager": dict(
-        attention_backend="FLASH_ATTN", engine=dict(enforce_eager=True),
-        env={"VLLM_USE_V2_MODEL_RUNNER": "1"},
+        attention_backend="FLASH_ATTN", engine=dict(enforce_eager=True), env={},
     ),
     "fastdecode_eager": dict(
         attention_backend="CUSTOM", engine=dict(enforce_eager=True),
-        env={"FASTDECODE_CPU_KV_GB": None, "VLLM_USE_V2_MODEL_RUNNER": "1"},
+        env={"FASTDECODE_CPU_KV_GB": None},
     ),
     "fastdecode_sr": dict(
         attention_backend="CUSTOM",
         engine=dict(enforce_eager=True, enable_dbo=True, dbo_decode_token_threshold=16,
                     all2all_backend="deepep_low_latency"),  # see fastdecode/sr.py
-        env={"FASTDECODE_CPU_KV_GB": None, "FASTDECODE_SR": "1",
-             "VLLM_USE_V2_MODEL_RUNNER": "1"},
+        env={"FASTDECODE_CPU_KV_GB": None, "FASTDECODE_SR": "1"},
     ),
 }
 
@@ -62,6 +60,9 @@ def add_engine_args(ap) -> None:
     ap.add_argument("--max-num-seqs", type=int, default=256)
     ap.add_argument("--gpu-kv-gib", type=float, default=1.0,
                     help="GPU KV cache size, identical for every arm (kv_cache_memory_bytes)")
+    ap.add_argument("--block-size", type=int, default=16,
+                    help="KV block size, identical for every arm (vLLM 0.36 defaults to 64; "
+                         "Phase 0 ran with 16)")
     ap.add_argument("--cpu-kv-gib", type=float, default=16.0,
                     help="CPU KV tier size for the 'fastdecode' arm")
     ap.add_argument("--cpu-threads", type=int, default=0,
@@ -77,6 +78,7 @@ def engine_kwargs(args, arm: str) -> dict:
         max_model_len=args.max_model_len,
         max_num_seqs=args.max_num_seqs,
         max_num_batched_tokens=max(args.max_model_len, 4096),
+        block_size=args.block_size,
         kv_cache_memory_bytes=int(args.gpu_kv_gib * (1 << 30)),
         gpu_memory_utilization=args.gpu_mem_util,
         attention_backend=spec["attention_backend"],

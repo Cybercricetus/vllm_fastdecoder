@@ -11,7 +11,7 @@ FASTDECODE_CPU_THREADS  OpenMP threads for the CPU attention kernel
                         (default: OpenMP default; set it to your P-core count)
 FASTDECODE_MARCH        -march for the JIT build (default "native")
 FASTDECODE_STATS        "1" to log per-step GPU/CPU token split every 50 steps
-FASTDECODE_SR           "1" for the S/R pipeline spike (see fastdecode/sr.py)
+FASTDECODE_SR           "1" for the S/R pipeline (see fastdecode/sr.py)
 """
 
 from __future__ import annotations

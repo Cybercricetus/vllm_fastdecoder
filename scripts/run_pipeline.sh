@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# SPIKE (feat/sr-split): does the S/R pipeline (fastdecode/sr.py) run, stay
-# correct, and beat the synchronous version? Needs a CUDA GPU and the vllm==0.31.0
-# environment from the README. Roughly 1.5-2 h on one GPU.
-#   THREADS=6 bash scripts/sr_spike.sh
+# Does the S/R pipeline (fastdecode/sr.py) run, stay correct, and beat the
+# synchronous version? Needs a CUDA GPU and the vllm==0.36.0 environment from the
+# README. Roughly 1.5-2 h on one GPU.
+#   THREADS=6 bash scripts/run_pipeline.sh
 #
 # THREADS is the CPU attention thread count. Leave a core or two free for the two
 # micro-batch threads, which launch GPU work while the CPU kernel runs.
@@ -21,7 +21,7 @@ BENCH=(--model "$MODEL" --sessions "$SESSIONS" --cpu-kv-gib "$CPU_KV"
        --cpu-threads "$THREADS" --max-num-seqs 128 --num-prompts 128
        --input-len 256 --output-len 512)
 
-echo "### 0. unit tests (CPU only; rebuilds the kernel, which now drops the GIL)"
+echo "### 0. unit tests (CPU only)"
 python -m pytest tests -q
 
 echo "### 1. smoke: does a micro-batched run start and finish? A hang here is a deadlock."
