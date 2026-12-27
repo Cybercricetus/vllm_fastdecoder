@@ -136,8 +136,10 @@ class FastDecodeMetadataBuilder(FlashAttentionMetadataBuilder):
         self.supports_draft_decode_metadata_update = False
         state.ensure_store(vllm_config, kv_cache_spec, layer_names)
         if config.sr_enabled():
-            # here rather than at plugin load: only the worker needs the V2 runner
-            sr.apply_worker_patches()
+            # here rather than at plugin load: only the worker runs the model
+            from fastdecode.compat.ubatch import apply_worker_patches
+
+            apply_worker_patches()
 
     def use_cascade_attention(self, *args, **kwargs) -> bool:
         return False

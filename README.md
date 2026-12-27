@@ -129,6 +129,7 @@ PoC 是同步执行：每一步的耗时约等于 GPU 时间加上 CPU attention
 fastdecode/__init__.py   插件入口：注册 CUSTOM backend，按需打 patch
 fastdecode/compat/       vLLM 版本检查和对 vLLM 内部的 patch
   engine_core.py         调度器看到 G+C 个 block；空闲队列中显存 block 优先
+  ubatch.py              pipeline 的 patch：单卡上把一步切成两个 micro-batch
 fastdecode/backend.py    Backend / MetadataBuilder / Impl（GPU 与 CPU 分算 + 合并）
 fastdecode/sr.py         pipeline：切分 batch，让 CPU 和 GPU 的工作重叠
 fastdecode/plan.py       每步的执行计划（纯 CPU 张量，可单独测试）
