@@ -64,7 +64,7 @@ Other checks:
 
 - **Block size:** the plugin works with any KV block size, where it used to be tested at 16 only.
 - **vLLM internals:** all patches are now in `fastdecode/compat/`. The plugin refuses to start on an unsupported vLLM version.
-- **Unsupported setups fail at startup with a clear message**, including models with several KV cache groups, any attention backend other than `CUSTOM` while the CPU tier is on, and mixture-of-experts models with the pipeline. The last two checks were added after the GPU runs and are covered by unit tests only.
+- **Unsupported setups fail at startup with a clear message**, including models with several KV cache groups, any attention backend other than `CUSTOM` while the CPU tier is on, mixture-of-experts models with the pipeline, and layers that share KV. The last three checks were added after the GPU runs and are covered by unit tests only.
 - **The CPU kernel** is compiled as C++20, which torch 2.14 requires.
 - **One bug was found only on the GPU:** vLLM 0.36 removed an attribute the plugin read, and a unit test had set it by hand. The code is fixed, and the tests now build the object the way vLLM does.
 
