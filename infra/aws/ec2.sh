@@ -69,7 +69,7 @@ ensure_sg() {
         --query 'SecurityGroups[0].GroupId')" || die "could not look up security group $SG_NAME"
   if [[ -z "$sg" || "$sg" == "None" ]]; then
     sg="$(aws_ ec2 create-security-group --group-name "$SG_NAME" \
-          --description "SSH for $TAG from the owner's IP" \
+          --description "SSH for $TAG from the owner IP only" \
           --tag-specifications "ResourceType=security-group,Tags=[{Key=Project,Value=$TAG}]" \
           --query GroupId)" || die "could not create security group $SG_NAME"
   fi
