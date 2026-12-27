@@ -73,10 +73,11 @@ def _apply_capacity_check_patch() -> None:
 
     @functools.wraps(orig)
     def check(builder, vllm_config, kv_cache_groups, available_memory, after_warmup=False):
-        per_block = kv_cache_planning._pool_bytes_per_block(vllm_config, kv_cache_groups)
-        extra = config._resolve(per_block) * per_block
-        return orig(builder, vllm_config, kv_cache_groups, available_memory + extra,
-                    after_warmup)
+        # With no GPU memory for KV, vLLM's own refusal must still fire.
+        if available_memory > 0:
+            per_block = kv_cache_planning._pool_bytes_per_block(vllm_config, kv_cache_groups)
+            available_memory += config._resolve(per_block) * per_block
+        return orig(builder, vllm_config, kv_cache_groups, available_memory, after_warmup)
 
     check._fastdecode_patched = True  # type: ignore[attr-defined]
     kv_cache_planning._check_enough_kv_cache_memory = check

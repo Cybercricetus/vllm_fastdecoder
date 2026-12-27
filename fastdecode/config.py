@@ -25,7 +25,8 @@ ENV_SR = "FASTDECODE_SR"
 
 
 def enabled() -> bool:
-    return bool(os.environ.get(ENV_CPU_BLOCKS) or os.environ.get(ENV_CPU_KV_GB))
+    """A CPU tier of non-zero size is configured."""
+    return _resolve(1) > 0  # 1-byte blocks: only whether the size is positive
 
 
 def stats_enabled() -> bool:

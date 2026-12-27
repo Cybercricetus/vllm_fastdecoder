@@ -151,14 +151,17 @@ def test_capacity_check_counts_cpu_tier(monkeypatch):
     )
     gpu_mem = 32 * group.page_size_bytes
 
-    def check():  # through the module global, as vLLM calls it
-        kv_cache_planning._check_enough_kv_cache_memory(None, vc, [group], gpu_mem)
+    def check(memory=gpu_mem):  # through the module global, as vLLM calls it
+        kv_cache_planning._check_enough_kv_cache_memory(None, vc, [group], memory)
 
     with pytest.raises(ValueError):
         check()
     engine_core._apply_capacity_check_patch()
     monkeypatch.setenv("FASTDECODE_CPU_KV_GB", "2")  # +256 blocks
     check()  # passes now
+    for no_memory in (0, -group.page_size_bytes):  # the CPU tier must not hide this
+        with pytest.raises(ValueError, match="No available memory for the cache blocks"):
+            check(no_memory)
     monkeypatch.setenv("FASTDECODE_CPU_BLOCKS", "16")  # 48 blocks in total
     with pytest.raises(ValueError):
         check()

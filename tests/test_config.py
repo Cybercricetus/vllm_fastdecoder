@@ -98,3 +98,24 @@ def test_refuses_mixed_layers():
 def test_refuses_two_groups():
     with pytest.raises(NotImplementedError, match="single KV cache group"):
         config.validate_kv_cache_config(cfg(full_attention_group(), full_attention_group()))
+
+
+@pytest.mark.parametrize("blocks,gb,expected", [
+    (None, None, False),
+    ("4", None, True),
+    (None, "2", True),
+    ("0", None, False),
+    (None, "0", False),
+    ("-1", None, False),
+    (None, "-1", False),
+    ("0", "2", False),   # FASTDECODE_CPU_BLOCKS wins, as when sizing
+    ("4", "0", True),
+    ("", "2", True),
+])
+def test_enabled_only_with_a_cpu_tier(monkeypatch, blocks, gb, expected):
+    for name, value in [(config.ENV_CPU_BLOCKS, blocks), (config.ENV_CPU_KV_GB, gb)]:
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert config.enabled() is expected
